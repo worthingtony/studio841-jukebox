@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.3 - 2026-11-29
+- **Read-only GeniusDJ watch.** 0.6.2's probe found GeniusDJ under Ideas (`geniusdj:`), holding
+  6 songs. Now, at each song change, the app reads it and logs how many songs it holds, whether
+  they changed since the last song, and the first three. The status page lists the last 10. It
+  answers whether GeniusDJ follows the song playing by itself, so the app could use it without
+  writing anything.
+- The probe also lists the chart lists under Ideas → Charts (read-only), to design a Charts tab.
+
 ## 0.6.2 - 2026-11-29
 - **No live versions** (Tony: "filter out live versions of stuff"). Autopilot, the suggestions,
   the request page's party list and search results all leave them out.

@@ -497,6 +497,44 @@ class Suggested(unittest.TestCase):
         self.assertEqual(list(x["path"] for x in jb.book.suggested.values()), ["w2"])
 
 
+class GeniusWatch(unittest.TestCase):
+    """Read-only: does GeniusDJ follow the song playing by itself? Read it at each song change."""
+
+    def jb(self, answers):
+        class Vdj(ListVdj):
+            def folder(self, path, **kw):
+                self.searches.append(path)
+                return answers.pop(0)
+        vdj = Vdj([])
+        jb = jukebox(vdj, [])
+        jb.status["folders"] = {"genius": {"path": "geniusdj:", "songs": 6}}
+        return jb, vdj
+
+    def test_reads_at_each_song_change_and_says_whether_it_moved(self):
+        a = [{"path": "g1", "artist": "A", "title": "One"}]
+        b = [{"path": "g2", "artist": "B", "title": "Two"}]
+        jb, vdj = self.jb([a, a, b])
+        with mock.patch.object(main.log, "info") as info:
+            jb.watch_genius([s("song1")])
+            jb.watch_genius([s("song1")])   # same song: no read
+            jb.watch_genius([s("song2")])
+            jb.watch_genius([s("song3")])
+        self.assertEqual(vdj.searches, ["geniusdj:"] * 3)
+        self.assertEqual([w["changed"] for w in jb.status["genius_watch"]], [None, False, True])
+        self.assertEqual(jb.status["genius_watch"][-1]["first"], ["B - Two"])
+        self.assertEqual(info.call_count, 3)
+
+    def test_nothing_without_a_genius_folder_or_after_an_error(self):
+        jb, vdj = self.jb([])
+        jb.status["folders"] = {"root": []}
+        jb.watch_genius([s("song1")])
+        self.assertEqual(vdj.searches, [])
+        jb.status["folders"] = {"genius": {"path": "geniusdj:"}}
+        with mock.patch.object(main.log, "info"):
+            jb.watch_genius([s("song2")])  # answers is empty: pop raises, logged, not raised
+        self.assertEqual(vdj.searches, ["geniusdj:"])
+
+
 class FolderProbe(unittest.TestCase):
     """Read-only: where is GeniusDJ in VirtualDJ's folders? Logged once per run."""
 
