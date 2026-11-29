@@ -119,6 +119,16 @@ class RanOut(unittest.TestCase):
         self.assertEqual(jb.status["ran_out"], "repeating")
         self.assertEqual(warn.call_count, 1)
 
+    def test_the_empty_warning_mentions_the_runway_only_when_short(self):
+        jb = jukebox(ListVdj([]), [], autopilot=True)
+        with mock.patch.object(main.log, "warning") as warn:
+            jb.set_ran_out("empty", 0)
+        self.assertNotIn("short by", warn.call_args[0][0] % warn.call_args[0][1:])
+        jb.status["ran_out"] = None
+        with mock.patch.object(main.log, "warning") as warn:
+            jb.set_ran_out("empty", 2)
+        self.assertIn("(runway short by 2)", warn.call_args[0][0] % warn.call_args[0][1:])
+
     def test_a_fresh_song_clears_it(self):
         now = time.time()
         vdj = ListVdj([s("now")])
