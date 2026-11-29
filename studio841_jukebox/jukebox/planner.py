@@ -5,7 +5,8 @@ Fairness comes first, flow second:
 - Turns are round-robin by guest, in layers: every guest's 1st pending pick plays before
   anyone's 2nd, and so on. A pick never jumps ahead of a pick from an earlier-or-equal layer.
 - Within what fairness allows, a pick may move up to MAX_SHIFT slots later to sit where it
-  flows best (flow.score with both neighbours).
+  flows best (flow.score with both neighbours). One slot, since Tony asked for requests to
+  play soon (2026-11-29); it was two.
 - Fallback songs from the curated catalogue keep a runway of songs queued, each chosen to
   flow from the one before, with no artist twice within ARTIST_GAP songs where the list allows.
   Nothing repeats within the history window, until the catalogue runs out: then the song
@@ -14,10 +15,10 @@ Fairness comes first, flow second:
 All pure functions over song dicts (from VdjRemote.folder) so they test without VirtualDJ.
 `guest_of` maps a pending pick's path to its guest's name; anything else is a fallback.
 """
-import random
+import random, re
 from . import flow
 
-MAX_SHIFT = 2
+MAX_SHIFT = 1
 ARTIST_GAP = 3
 
 
@@ -67,6 +68,45 @@ def runway_short(automix, start, runway):
     return max(0, runway - (len(automix) - start))
 
 
+# Not the original recording, for wider autopilot picks (karaoke, tribute and live versions)
+NOT_ORIGINAL = re.compile(r"karaoke|instrumental|made famous|originally performed|in the style of|tribute|"
+                          r"\bcover\b|a ?cappella|lullaby|8[- ]bit|piano version|workout|re-?recorded|"
+                          r"[(\[-]\s*live\b|\blive (?:at|from|in)\b", re.I)
+
+
+def song_key(song):
+    """Artist and title, letters only, without bracketed extras: the same song under two paths
+    (the catalogue's and a search's, or two versions) is one song."""
+    title = re.sub(r"[(\[].*?[)\]]", "", song.get("title") or "")
+    return "".join(c for c in f"{song.get('artist') or ''}|{title}" if c.isalnum() or c == "|").casefold()
+
+
+def main_artist(artist):
+    """The lead artist: "Whitney Houston & David Solomon" -> "Whitney Houston". A band name with
+    a comma or '&' in it stays whole when there's no featuring word ("Earth, Wind & Fire")."""
+    a = " ".join((artist or "").split())
+    m = re.split(r"\s+(?:feat\.?|ft\.?|featuring|with|x)\s+", a, maxsplit=1, flags=re.I)[0]
+    if m != a:
+        return m
+    parts = re.split(r"\s+&\s+", a)
+    return parts[0] if len(parts) == 2 and "," not in a else a
+
+
+def _words(text):
+    return re.findall(r"\w+", (text or "").casefold())
+
+
+def wider_ok(song, artist):
+    """A search result autopilot may use for `artist`: a song with a path, led by that artist
+    (whole words, so "Prince" isn't "Prince Royce"; "Pet Shop Boys & Dusty Springfield" counts),
+    and not a karaoke, tribute or live version."""
+    if not song.get("path") or NOT_ORIGINAL.search(f"{song.get('artist') or ''} {song.get('title') or ''}"):
+        return False
+    want, name = _words(artist), song.get("artist") or ""
+    lead = re.split(r"\s*(?:,|&|\band\b|\bfeat\.?|\bft\.?|\bfeaturing\b|\bwith\b|\bx\b)\s*", name, flags=re.I)[0]
+    return bool(want) and want in (_words(name), _words(lead))
+
+
 def _artist(song):
     return " ".join((song.get("artist") or "").split()).casefold()
 
@@ -106,19 +146,24 @@ def first_free(automix, decks):
     return 1
 
 
-def next_fallback(last, catalogue, exclude, rng=random, top=3, avoid_artists=()):
-    """A catalogue song that flows well from `last`, not in `exclude` (paths queued or played
-    recently). Picks among the best `top` so the night doesn't run on rails. Skips artists in
-    `avoid_artists` while anyone else is left; a small list would rather repeat an artist than
-    leave a gap."""
-    pool = [s for s in catalogue if s.get("path") not in exclude]
+def next_fallback(last, catalogue, exclude, rng=random, top=3, avoid_artists=(), favour=(), exclude_keys=()):
+    """A song that flows well from `last`, not in `exclude` (paths queued or played recently) nor
+    another version of one (`exclude_keys`). Picks among the best `top` so the night doesn't run
+    on rails; songs in `favour` (the curated catalogue) get a small edge over wider picks. Skips
+    artists in `avoid_artists` while anyone else is left; a small list would rather repeat an
+    artist than leave a gap."""
+    pool = [s for s in catalogue if s.get("path") not in exclude and song_key(s) not in exclude_keys]
     pool = [s for s in pool if _artist(s) not in avoid_artists] or pool
     if not pool:
         return None
     if last is None:
         return rng.choice(pool)
-    ranked = sorted(pool, key=lambda s: flow.score(last, s), reverse=True)
+    ranked = sorted(pool, key=lambda s: flow.score(last, s) + (FAVOUR if s.get("path") in favour else 0),
+                    reverse=True)
     return rng.choice(ranked[:top])
+
+
+FAVOUR = 0.1  # the curated catalogue's edge over wider picks, in flow-score points
 
 
 def least_recent(catalogue, played, queued, last=None, top=3, avoid_artists=()):

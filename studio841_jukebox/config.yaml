@@ -1,7 +1,7 @@
 name: "Studio 841 Jukebox"
 # Bump on EVERY deploy: the app is built from a git branch, so without a bump the
 # version string is the same before and after a push and a stale build is invisible.
-version: "0.4.2"
+version: "0.5.0"
 slug: "studio841_jukebox"
 description: "Hands-off guest jukebox for VirtualDJ - drives Automix by posing as a VirtualDJ Remote"
 url: "https://github.com/worthingtony/studio841-jukebox"
@@ -38,6 +38,7 @@ options:
   autopilot: false
   runway: 6
   history_hours: 3
+  autopilot_artists: true
   requests: false
   request_port: 8842
   request_networks: "172.16.0.0/24"
@@ -61,6 +62,9 @@ schema:
   # A fallback isn't repeated within this many hours, unless every song has played: then the
   # one played longest ago comes round again, and HA's "Ran out of songs" turns on.
   history_hours: int(0,24)
+  # On: autopilot also picks other songs by the catalogue's artists and by guests' artists, found
+  # with VirtualDJ's own search (no karaoke, tribute or live versions). Off: the catalogue only.
+  autopilot_artists: bool
   # Guest picks: the request page's start value (HA's Requests switch changes it until restart),
   # its port on the Pi, and the networks it answers (comma-separated; anyone else gets 403).
   requests: bool

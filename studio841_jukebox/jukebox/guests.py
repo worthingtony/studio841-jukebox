@@ -18,7 +18,7 @@ What a guest can do is deliberately narrow (basement-sound jukebox/README.md, "L
   (the kiosk-wide cap), and RATE picks a minute across the whole page.
 """
 import collections, hashlib, re, threading, time
-from . import sources
+from . import planner, sources
 
 DEFAULT_LENGTH = 210          # seconds, for a song whose length VirtualDJ didn't give
 RATE = (6, 60)                # at most 6 accepted picks in any 60 s, for the whole page
@@ -56,11 +56,7 @@ def name_key(name):
     return "".join(c for c in name if c.isalnum()).casefold()
 
 
-def song_key(song):
-    """Artist and title, letters only, without bracketed extras: the same song under two paths
-    (the catalogue's and a search's) is one song."""
-    title = re.sub(r"[(\[].*?[)\]]", "", song.get("title") or "")
-    return "".join(c for c in f"{song.get('artist') or ''}|{title}" if c.isalnum() or c == "|").casefold()
+song_key = planner.song_key
 
 
 def length_seconds(song):

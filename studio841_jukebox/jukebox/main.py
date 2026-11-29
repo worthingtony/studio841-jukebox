@@ -26,6 +26,7 @@ DEFAULTS = {"remote_name": "Studio 841 Jukebox", "remote_port": 4250, "status_po
             "max_per_name": 2, "max_guest_picks": 10,
             # Guests may search any song (Apple's catalogue), not only the catalogue playlist
             "open_search": True, "search_country": "US",
+            "autopilot_artists": True,
             # Mosquitto publishes 1883 on the host, and the app shares the host's network
             "mqtt_host": "127.0.0.1", "mqtt_port": 1883}
 
@@ -36,6 +37,12 @@ DECK_QUERIES = {"loaded": "loaded", "artist": "get_artist", "title": "get_title_
 GLOBAL_QUERIES = {"automix_on": "automix"}
 
 INGRESS_PEERS = {"172.30.32.2", "127.0.0.1"}  # HA's ingress proxy; localhost for development
+
+# Wider autopilot (Tony, 2026-11-29: "let autopilot pick"): besides the catalogue, other songs
+# by its artists and by guests' artists, from VirtualDJ's own search. One artist per search, at
+# most every WIDER_EVERY seconds (a search holds the loop for up to 6 s), each artist again after
+# WIDER_STALE; a search that fails is tried again after WIDER_RETRY.
+WIDER_EVERY, WIDER_STALE, WIDER_RETRY, WIDER_PER_ARTIST = 30, 6 * 3600, 600, 40
 
 # Ticks in a row that may fail before the connection is dropped so VirtualDJ dials again.
 # 0.1.0 went back to waiting after one failure while VirtualDJ still held the old connection,
@@ -54,10 +61,13 @@ class Jukebox:
                        "requests": opts["requests"], "picked_by": {},
                        "ran_out": None,  # autopilot had nothing new: "repeating" or "empty"
                        "skipped": 0,     # Automix list entries above the song playing (see ahead())
+                       "pool": 0,        # songs autopilot can choose from: catalogue + wider
                        "last_error": None, "updated": None, "mqtt_acl": None}
         self.catalogue, self.catalogue_at = [], 0
         self.played = {}  # path -> time last seen on a deck
         self.decks = {}   # the latest deck readings
+        self.wider, self.wider_at = {}, 0  # artist key -> (time searched, [songs]); last search time
+        self.guest_artists = {}            # artist key -> name, from guest picks
         self.mqtt = None      # MqttBridge, when there is an MQTT login
         self.wake = threading.Event()  # a guest picked: tick now, not in 3 s
         source = sources.AppleSearch(opts["search_country"]) if opts["open_search"] else None
@@ -171,6 +181,43 @@ class Jukebox:
         self.changed()
         if self.opts["autopilot"]:
             self.top_up(automix, now)
+            self.refresh_wider(now)
+
+    # --- wider autopilot ---
+    def artists(self):
+        """artist key -> name to search: the catalogue's lead artists, then guests'."""
+        out = {}
+        for name in [planner.main_artist(s.get("artist")) for s in self.catalogue] + list(self.guest_artists.values()):
+            if name:
+                out.setdefault("".join(c for c in name.casefold() if c.isalnum()), name)
+        return out
+
+    def refresh_wider(self, now):
+        if not self.opts["autopilot_artists"] or now - self.wider_at < WIDER_EVERY:
+            return
+        due = [(k, a) for k, a in self.artists().items() if now - self.wider.get(k, (-WIDER_STALE, []))[0] >= WIDER_STALE]
+        if not due:
+            return
+        key, artist = due[0]
+        self.wider_at = now
+        try:
+            found = self.vdj.folder("search://" + artist, timeout=6, settle=1.0)
+        except Exception as e:
+            log.info("autopilot: VirtualDJ's search for %r didn't answer (%s); trying again later", artist, e)
+            self.wider[key] = (now - WIDER_STALE + WIDER_RETRY, self.wider.get(key, (0, []))[1])
+            return
+        songs = [s for s in found if planner.wider_ok(s, artist)][:WIDER_PER_ARTIST]
+        self.wider[key] = (now, songs)
+        log.info("autopilot: %d songs by %s from VirtualDJ's search", len(songs), artist)
+
+    def pool(self):
+        """The catalogue, then the wider songs: what autopilot may choose from."""
+        seen, out = set(), []
+        for s in self.catalogue + [w for _, ws in self.wider.values() for w in ws]:
+            if s.get("path") and s["path"] not in seen:
+                seen.add(s["path"])
+                out.append(s)
+        return out
 
     def ahead(self, automix):
         """The Automix list from the song playing on: what will actually play. Logs when Automix
@@ -210,6 +257,9 @@ class Jukebox:
                     continue
             log.info("guest pick: %s - %s for %s at %d", pick.song.get("artist"), pick.song.get("title"),
                      pick.name, pos)
+            lead = planner.main_artist(song.get("artist"))
+            if lead:  # autopilot may then pick more by this artist (Apple's or VirtualDJ's name, not typed)
+                self.guest_artists.setdefault("".join(c for c in lead.casefold() if c.isalnum()), lead)
             self.book.placed(pick, planner.where(automix, decks)[0], decks)
             self.played[path] = now
         return automix
@@ -233,28 +283,39 @@ class Jukebox:
 
     def top_up(self, automix, now):
         ahead = planner.where(automix, self.decks)[0]  # the runway counts from the song playing
-        queued = ({s.get("path") for s in automix} | {p.song["path"] for p in self.book.take()}
+        pool = self.pool()
+        with self.lock:
+            self.status["pool"] = len(pool)
+        pending = [p.song for p in self.book.take()]
+        queued = ({s.get("path") for s in automix} | {s["path"] for s in pending}
                   | {d.get("path") for d in self.decks.values() if d.get("loaded")})
-        exclude = planner.recently_played(self.catalogue, self.played, now, self.opts["history_hours"]) | queued
+        recent = planner.recently_played(pool, self.played, now, self.opts["history_hours"])
+        exclude = recent | queued
+        by_path = {s["path"]: s for s in pool}
+        # another version of a song queued or just played counts as that song
+        keys = {planner.song_key(s) for s in automix + pending} | {planner.song_key(by_path[p]) for p in recent if p in by_path}
+        fresh = [s for s in pool if s["path"] not in exclude and planner.song_key(s) not in keys]
         short = planner.runway_short(ahead, 1, self.opts["runway"])
         if not short:  # say so before the runway needs a song, and after a restart
-            if any(s.get("path") not in exclude for s in self.catalogue):
+            if fresh:
                 self.set_ran_out(None)
             else:
-                self.set_ran_out("repeating" if any(s.get("path") not in queued for s in self.catalogue) else "empty")
+                self.set_ran_out("repeating" if any(s.get("path") not in queued for s in pool) else "empty")
             return
         last = automix[-1] if automix else None
         avoid = planner.recent_artists(automix)
-        song = planner.next_fallback(last, self.catalogue, exclude, avoid_artists=avoid)
+        favour = {s["path"] for s in self.catalogue}
+        song = planner.next_fallback(last, pool, exclude, avoid_artists=avoid, favour=favour, exclude_keys=keys)
         ran_out = None
         if song is None:  # everything played lately: repeat rather than let the music stop
-            song = planner.least_recent(self.catalogue, self.played, queued, last, avoid_artists=avoid)
+            song = planner.least_recent(pool, self.played, queued, last, avoid_artists=avoid)
             ran_out = "repeating" if song else "empty"
         self.set_ran_out(ran_out, short)
         if song is None:
             return
-        log.info("autopilot: adding %s - %s at %d (fit %s%s)", song.get("artist"), song.get("title"),
-                 len(automix), flow.fit(last, song) if last else "-", ", a repeat" if ran_out else "")
+        log.info("autopilot: adding %s - %s at %d (fit %s%s%s)", song.get("artist"), song.get("title"),
+                 len(automix), flow.fit(last, song) if last else "-", ", a repeat" if ran_out else "",
+                 "" if song["path"] in favour else ", beyond the catalogue")
         self.vdj.add_to_automix(song, len(automix))
         self.played[song["path"]] = now  # counts as played from the moment it's queued
 
@@ -271,7 +332,7 @@ PAGE = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="wi
 <h1>Studio 841 Jukebox</h1><div id="s">loading…</div>
 <script>
 async function load(){const s=await (await fetch('api/status')).json();const e=x=>String(x??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
-let h=`<p class="${s.connected?'ok':'bad'}">${s.connected?'VirtualDJ connected':'VirtualDJ not connected'} · updated ${e(s.updated)} · autopilot ${s.autopilot?'on':'off'} · requests ${s.requests?'open':'closed'} · catalogue ${s.catalogue} songs</p>`;
+let h=`<p class="${s.connected?'ok':'bad'}">${s.connected?'VirtualDJ connected':'VirtualDJ not connected'} · updated ${e(s.updated)} · autopilot ${s.autopilot?'on':'off'} · requests ${s.requests?'open':'closed'} · catalogue ${s.catalogue} songs · autopilot can choose from ${s.pool}</p>`;
 if(s.ran_out)h+=`<p class="bad">${s.ran_out=='repeating'?'Ran out of new songs: every catalogue song played in the last few hours, so autopilot is repeating the ones played longest ago.':'Ran out of songs: every catalogue song is queued already, so autopilot can add nothing.'} Add songs to the catalogue playlist.</p>`;
 if(s.mqtt_acl)h+=`<p class="${s.mqtt_acl.reads=='ok'?'ok':'bad'}">MQTT access list: ${s.mqtt_acl.reads=='ok'?'limited to its own topics':'OPEN, saw '+s.mqtt_acl.outside+' topics outside its own'} (checked ${e(s.mqtt_acl.at)}; retained probe ${e(s.mqtt_acl.probe)})</p>`;
 if(s.skipped)h+=`<p class="bad">Automix is playing song ${s.skipped+1} of its list: the ${s.skipped} above it won't play. Double-click the top song in VirtualDJ to start from there. The list below starts at the song playing.</p>`;

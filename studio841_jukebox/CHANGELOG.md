@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.0 - 2026-11-29
+- **Autopilot picks beyond the catalogue** (Tony: "let autopilot pick"). It also chooses from
+  other songs by the catalogue's artists, and by the artists guests have picked, found with
+  VirtualDJ's own search. Those results carry tempo and key, so autopilot chooses by flow from
+  hundreds of songs instead of 8, and stops running out.
+  - It skips karaoke, instrumental, tribute, cover and live versions, and songs led by another
+    artist ("Prince" isn't "Prince Royce").
+  - Catalogue songs get a small edge when the flow is equal.
+  - Another version of a song that's queued or just played counts as that song.
+  - It searches one artist at a time, at most every 30 s, and each artist again after 6 hours.
+  - The `autopilot_artists` option (on) turns it off.
+- **Requests play sooner** (Tony: "put requests somewhere soon"). Flow can move a guest's pick
+  back at most 1 song, not 2. Turns by name still come first.
+- The status page shows how many songs autopilot can choose from.
+
 ## 0.4.2 - 2026-11-29
 - The "nothing left to add" warning no longer ends "(runway short by 0)" when the runway is full.
   Since 0.4.0 that state is noticed on any tick, often with the runway full.
