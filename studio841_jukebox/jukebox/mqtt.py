@@ -1,6 +1,7 @@
 """
 Home Assistant entities through MQTT discovery: VirtualDJ connected, Automix running, now
-playing, up next, the queue, and an Autopilot switch.
+playing, up next, the queue (with who picked what), Ran out of songs, and the Autopilot and
+Requests switches.
 
 The app logs in as its own Mosquitto user. The broker's ACL limits that user to studio841/#
 and this app's discovery topics (Tony, 2026-10-26): other apps' lock and alarm command topics
@@ -22,6 +23,7 @@ STATE = f"{BASE}/state"
 NOW = f"{BASE}/now"                 # now playing's attributes
 QUEUE = f"{BASE}/queue"             # the queue's attributes
 AUTOPILOT_SET = f"{BASE}/autopilot/set"
+REQUESTS_SET = f"{BASE}/requests/set"
 HA_STATUS = "homeassistant/status"  # HA's birth message: publish discovery again
 MAX_STATE = 255                     # HA's limit for a sensor state
 
@@ -67,6 +69,17 @@ def discovery(version):
         entity("switch", "autopilot", "Autopilot", icon="mdi:playlist-plus",
                command_topic=AUTOPILOT_SET, payload_on="ON", payload_off="OFF",
                value_template="{{ 'ON' if value_json.autopilot else 'OFF' }}"),
+        # The request page takes picks only while this is on (and VirtualDJ's Automix is running)
+        entity("switch", "requests", "Requests", icon="mdi:account-music",
+               command_topic=REQUESTS_SET, payload_on="ON", payload_off="OFF",
+               value_template="{{ 'ON' if value_json.requests else 'OFF' }}"),
+        # On while autopilot has nothing new to add: "repeating" (songs come round again within
+        # history_hours) or "empty" (every song is queued already, so nothing can be added)
+        entity("binary_sensor", "ran_out", "Ran out of songs", device_class="problem",
+               value_template="{{ 'ON' if value_json.ran_out else 'OFF' }}",
+               json_attributes_topic=STATE,
+               json_attributes_template="{{ {'reason': value_json.ran_out, "
+                                        "'catalogue': value_json.catalogue} | tojson }}"),
     ]
 
 
@@ -82,7 +95,8 @@ def payloads(status):
         now = {"artist": deck.get("artist"), "title": deck.get("title"), "path": deck.get("path")}
     connected = bool(status.get("connected"))
     state = {"connected": connected, "automix_on": bool(status.get("automix_on")),
-             "autopilot": bool(status.get("autopilot")),
+             "autopilot": bool(status.get("autopilot")), "requests": bool(status.get("requests")),
+             "ran_out": status.get("ran_out"), "catalogue": status.get("catalogue") or 0,
              "now_playing": song_name(now) if connected else "",
              "up_next": song_name(automix[1]) if connected and len(automix) > 1 else "",
              "queue": max(0, (status.get("automix_count") or 0) - 1) if connected else 0}
@@ -92,11 +106,13 @@ def payloads(status):
         attrs = {"artist": now.get("artist"), "title": now.get("title"),
                  "bpm": round(bpm, 1) if bpm else None, "key": flow.key_name(now),
                  "position": round(deck["pos"], 3) if deck and deck.get("pos") is not None else None}
-    queue = {"songs": [song_name(s) for s in automix[1:]]}
+    picked_by = status.get("picked_by") or {}
+    queue = {"songs": [song_name(s) for s in automix[1:]],
+             "picked_by": [picked_by.get(s.get("path")) for s in automix[1:]]}
     return {STATE: json.dumps(state), NOW: json.dumps(attrs), QUEUE: json.dumps(queue)}
 
 
-def autopilot_command(payload):
+def switch_command(payload):
     """True / False for a switch command, None for anything else."""
     p = payload.decode(errors="replace").strip().upper() if isinstance(payload, bytes) else str(payload).upper()
     return {"ON": True, "OFF": False}.get(p)
@@ -105,9 +121,10 @@ def autopilot_command(payload):
 class MqttBridge:
     """Connects in the background and reconnects on its own. publish() sends only what changed."""
 
-    def __init__(self, opts, version, on_autopilot, on_acl=lambda result: None):
+    def __init__(self, opts, version, on_autopilot, on_acl=lambda result: None, on_requests=lambda on: None):
         import paho.mqtt.client as mqtt  # here, so the tests don't need paho
-        self.version, self.on_autopilot, self.on_acl = version, on_autopilot, on_acl
+        self.version, self.on_acl = version, on_acl
+        self.switches = {AUTOPILOT_SET: on_autopilot, REQUESTS_SET: on_requests}
         self.sent, self.lock = {}, threading.Lock()
         self.checking, self.outside = False, []
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=NODE)
@@ -126,7 +143,7 @@ class MqttBridge:
             log.warning("MQTT login refused: %s", reason)
             return
         log.info("MQTT connected")
-        client.subscribe([(AUTOPILOT_SET, 0), (HA_STATUS, 0)])
+        client.subscribe([(AUTOPILOT_SET, 0), (REQUESTS_SET, 0), (HA_STATUS, 0)])
         self._start_acl_check()
         self._announce()
         with self.lock:
@@ -176,10 +193,10 @@ class MqttBridge:
             return
         if msg.topic == HA_STATUS and msg.payload == b"online":
             self._announce()
-        elif msg.topic == AUTOPILOT_SET:
-            on = autopilot_command(msg.payload)
+        elif msg.topic in self.switches:
+            on = switch_command(msg.payload)
             if on is not None:
-                self.on_autopilot(on)
+                self.switches[msg.topic](on)
 
     def _send(self, topic, payload):
         with self.lock:

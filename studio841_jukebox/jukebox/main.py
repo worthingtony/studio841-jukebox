@@ -4,15 +4,16 @@ Studio 841 Jukebox - the service.
 Holds the connection to VirtualDJ (posing as a VirtualDJ Remote), keeps now playing, the
 Automix list and the curated catalogue current, and serves a status page through HA ingress.
 With `autopilot` on, it keeps a runway of fallback songs queued, each chosen to flow from the
-one before. With an MQTT login, it shows up in HA as a device (jukebox/mqtt.py). Guest
-requests come in a later version.
+one before. With an MQTT login, it shows up in HA as a device (jukebox/mqtt.py). With
+`requests` on, guests pick songs on the request page (jukebox/requestpage.py, its own port),
+and this loop places their picks (jukebox/guests.py holds the rules).
 
 Options come from /data/options.json (the HA app) or --options FILE.
 """
 import json, logging, os, signal, sys, threading, time
 import socketserver
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from . import __version__, flow, planner
+from . import __version__, flow, guests, planner
 from .vdjremote import VdjRemote, ZeroconfAdvertiser, DnsSdAdvertiser
 
 log = logging.getLogger("jukebox")
@@ -20,6 +21,9 @@ log = logging.getLogger("jukebox")
 DEFAULTS = {"remote_name": "Studio 841 Jukebox", "remote_port": 4250, "status_port": 8841,  # = ingress_port; 8099 is taken on the Pi
             "catalogue": "mylists:/party.subfolders", "autopilot": False, "runway": 6,
             "history_hours": 3, "log_level": "info",
+            # The request page: its own port on the host, open to these networks only
+            "requests": False, "request_port": 8842, "request_networks": "172.16.0.0/24",
+            "max_per_name": 2, "max_guest_picks": 10,
             # Mosquitto publishes 1883 on the host, and the app shares the host's network
             "mqtt_host": "127.0.0.1", "mqtt_port": 1883}
 
@@ -45,11 +49,15 @@ class Jukebox:
         self.lock = threading.Lock()
         self.status = {"connected": False, "decks": {}, "automix": [], "automix_count": 0,
                        "automix_on": None, "catalogue": 0, "autopilot": opts["autopilot"],
+                       "requests": opts["requests"], "picked_by": {},
+                       "ran_out": None,  # autopilot had nothing new: "repeating" or "empty"
                        "last_error": None, "updated": None, "mqtt_acl": None}
         self.catalogue, self.catalogue_at = [], 0
         self.played = {}  # path -> time last seen on a deck
-        self.starved = False  # autopilot found nothing to add; warn once, not every tick
         self.mqtt = None      # MqttBridge, when there is an MQTT login
+        self.wake = threading.Event()  # a guest picked: tick now, not in 3 s
+        self.book = guests.RequestBook(opts["max_per_name"], opts["max_guest_picks"], on_submit=self.wake.set)
+        self.book.set_open(opts["requests"])
 
     def changed(self):
         if self.mqtt:
@@ -60,6 +68,30 @@ class Jukebox:
         log.info("autopilot %s (from HA)", "on" if on else "off")
         with self.lock:
             self.opts["autopilot"] = self.status["autopilot"] = on
+        if not on:
+            self.set_ran_out(None)
+        self.changed()
+
+    def set_requests(self, on):
+        """From HA's Requests switch. Lasts until the app restarts; the option sets the start value."""
+        log.info("requests %s (from HA)", "open" if on else "closed")
+        self.book.set_open(on)
+        with self.lock:
+            self.opts["requests"] = self.status["requests"] = on
+        self.changed()
+
+    def set_ran_out(self, value, short=0):
+        with self.lock:
+            before, self.status["ran_out"] = self.status["ran_out"], value
+        if value == before:
+            return
+        if value == "repeating":
+            log.warning("autopilot: every song in the catalogue played within %d h; repeating the "
+                        "ones played longest ago", self.opts["history_hours"])
+        elif value == "empty":
+            log.warning("runway short by %d but the catalogue has nothing left to add", short)
+        else:
+            log.info("autopilot: new songs to add again")
         self.changed()
 
     def set_acl(self, result):
@@ -88,10 +120,19 @@ class Jukebox:
                     self.error(f"tick ({failures} in a row)", e)
                     if failures >= MAX_FAILURES:
                         self.vdj.drop()
-                time.sleep(3)
+                self.pause(3)
+            self.book.update([], {}, connected=False, automix_on=None)
             with self.lock:
                 self.status["connected"] = False
             self.changed()
+
+    def pause(self, seconds):
+        """Wait between ticks, but tick at once when a guest picks."""
+        for _ in range(int(seconds * 10)):
+            if self.wake.is_set():
+                break
+            time.sleep(0.1)
+        self.wake.clear()
 
     def error(self, where, e):
         log.warning("%s: %s", where, e, exc_info=not isinstance(e, (TimeoutError, ConnectionError)))
@@ -106,33 +147,65 @@ class Jukebox:
                 self.played[d["path"]] = now
         if now - self.catalogue_at > 300 or not self.catalogue:
             self.catalogue, self.catalogue_at = self.vdj.folder(self.opts["catalogue"]), now
+            self.book.set_catalogue(self.catalogue)
         automix = self.vdj.automix()
+        automix_on = self.vdj.values.get(ids.get("automix_on"))
         log.debug("tick: catalogue %d, automix %d", len(self.catalogue), len(automix))
+        self.book.update(automix, decks, connected=True, automix_on=automix_on)
+        automix = self.place_picks(automix, decks, now)
         with self.lock:
             self.status.update(connected=True, decks=decks, automix=automix[:12], automix_count=len(automix),
-                               automix_on=self.vdj.values.get(ids.get("automix_on")),
+                               automix_on=automix_on, picked_by=self.book.names(),
                                catalogue=len(self.catalogue), updated=time.strftime("%H:%M:%S"))
         self.changed()
         if self.opts["autopilot"]:
             self.top_up(automix, now)
+
+    def place_picks(self, automix, decks, now):
+        """Drop each pending guest pick where its turn and the flow put it. Returns the new list."""
+        for pick in self.book.take():
+            path = pick.song["path"]
+            if any(s.get("path") == path for s in automix):  # autopilot queued it meanwhile
+                self.book.failed(pick, "queued")
+                continue
+            start = planner.first_free(automix, decks)
+            pos = planner.insert_position(automix, pick.song, pick.key, self.book.guest_of(), start=start)
+            try:
+                automix = self.vdj.add_to_automix(pick.song, pos)
+            except Exception as e:
+                self.error("adding a guest pick", e)
+                try:  # the drop may have landed somewhere else
+                    automix = self.vdj.automix()
+                except Exception as e2:
+                    self.error("reading Automix after a failed drop", e2)
+                if not any(s.get("path") == path for s in automix[1:]):
+                    self.book.failed(pick, "failed")
+                    continue
+            log.info("guest pick: %s - %s for %s at %d", pick.song.get("artist"), pick.song.get("title"),
+                     pick.name, pos)
+            self.book.placed(pick, automix, decks)
+            self.played[path] = now
+        return automix
 
     def top_up(self, automix, now):
         start = 1
         short = planner.runway_short(automix, start, self.opts["runway"])
         if not short:
             return
-        exclude = planner.recently_played(self.catalogue, self.played, now, self.opts["history_hours"])
-        exclude |= {s.get("path") for s in automix}
+        queued = {s.get("path") for s in automix} | {p.song["path"] for p in self.book.take()}
+        exclude = planner.recently_played(self.catalogue, self.played, now, self.opts["history_hours"]) | queued
         last = automix[-1] if automix else None
-        song = planner.next_fallback(last, self.catalogue, exclude)
+        avoid = planner.recent_artists(automix)
+        song = planner.next_fallback(last, self.catalogue, exclude, avoid_artists=avoid)
+        ran_out = None
+        if song is None:  # everything played lately: repeat rather than let the music stop
+            song = planner.least_recent(self.catalogue, self.played, queued, last, avoid_artists=avoid)
+            ran_out = "repeating" if song else "empty"
+        self.set_ran_out(ran_out, short)
         if song is None:
-            if not self.starved:
-                log.warning("runway short by %d but the catalogue has nothing left to add", short)
-            self.starved = True
             return
-        self.starved = False
-        log.info("autopilot: adding %s - %s at %d (fit %s)", song.get("artist"), song.get("title"),
-                 len(automix), flow.fit(last, song) if last else "-")
+        log.info("autopilot: adding %s - %s at %d (fit %s%s)", song.get("artist"), song.get("title"),
+                 len(automix), flow.fit(last, song) if last else "-", ", a repeat" if ran_out else "")
         self.vdj.add_to_automix(song, len(automix))
         self.played[song["path"]] = now  # counts as played from the moment it's queued
 
@@ -149,11 +222,12 @@ PAGE = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="wi
 <h1>Studio 841 Jukebox</h1><div id="s">loading…</div>
 <script>
 async function load(){const s=await (await fetch('api/status')).json();const e=x=>String(x??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
-let h=`<p class="${s.connected?'ok':'bad'}">${s.connected?'VirtualDJ connected':'VirtualDJ not connected'} · updated ${e(s.updated)} · autopilot ${s.autopilot?'on':'off'} · catalogue ${s.catalogue} songs</p>`;
+let h=`<p class="${s.connected?'ok':'bad'}">${s.connected?'VirtualDJ connected':'VirtualDJ not connected'} · updated ${e(s.updated)} · autopilot ${s.autopilot?'on':'off'} · requests ${s.requests?'open':'closed'} · catalogue ${s.catalogue} songs</p>`;
+if(s.ran_out)h+=`<p class="bad">${s.ran_out=='repeating'?'Ran out of new songs: every catalogue song played in the last few hours, so autopilot is repeating the ones played longest ago.':'Ran out of songs: every catalogue song is queued already, so autopilot can add nothing.'} Add songs to the catalogue playlist.</p>`;
 if(s.mqtt_acl)h+=`<p class="${s.mqtt_acl.reads=='ok'?'ok':'bad'}">MQTT access list: ${s.mqtt_acl.reads=='ok'?'limited to its own topics':'OPEN, saw '+s.mqtt_acl.outside+' topics outside its own'} (checked ${e(s.mqtt_acl.at)}; retained probe ${e(s.mqtt_acl.probe)})</p>`;
 if(s.last_error)h+=`<p class="bad">${e(s.last_error)}</p>`;
 h+='<h2>Decks</h2><table>';for(const[d,v]of Object.entries(s.decks||{}))h+=`<tr><td>${d}${v.audible?' ▶':''}</td><td>${v.loaded?e(v.artist)+' - '+e(v.title):'empty'}</td><td>${v.loaded&&v.pos!=null?Math.round(v.pos*100)+'%':''}</td><td>${v.bpm?Math.round(v.bpm)+' BPM':''}</td></tr>`;
-h+=`</table><h2>Automix ${s.automix_on==null?'':s.automix_on?'(on)':'(off)'} · ${s.automix_count} songs</h2><table>`;(s.automix||[]).forEach((x,i)=>h+=`<tr><td>${i}</td><td>${e(x.artist)} - ${e(x.title)}</td></tr>`);
+h+=`</table><h2>Automix ${s.automix_on==null?'':s.automix_on?'(on)':'(off)'} · ${s.automix_count} songs</h2><table>`;(s.automix||[]).forEach((x,i)=>h+=`<tr><td>${i}</td><td>${e(x.artist)} - ${e(x.title)}</td><td>${(s.picked_by||{})[x.path]?'for '+e(s.picked_by[x.path]):''}</td></tr>`);
 document.getElementById('s').innerHTML=h+'</table>';}
 load();setInterval(load,3000);
 </script>"""
@@ -190,6 +264,24 @@ class StatusServer(ThreadingHTTPServer):
         self.server_name, self.server_port = "jukebox", self.server_address[1]
 
 
+def start_request_page(jb, opts):
+    from . import requestpage
+    try:
+        networks = requestpage.parse_networks(opts["request_networks"])
+    except ValueError as e:
+        log.error("request_networks: %s - no request page", e)
+        return None
+    try:
+        srv = requestpage.RequestServer(("0.0.0.0", opts["request_port"]), requestpage.make_handler(jb.book, networks))
+    except OSError as e:  # port taken: the jukebox carries on without guest picks
+        log.error("request page on :%d: %s - no request page", opts["request_port"], e)
+        return None
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    log.info("request page on :%d for %s; requests %s", opts["request_port"],
+             ", ".join(map(str, networks)) or "no one", "open" if opts["requests"] else "closed")
+    return srv
+
+
 def load_options(argv):
     path = argv[argv.index("--options") + 1] if "--options" in argv else "/data/options.json"
     opts = dict(DEFAULTS)
@@ -209,9 +301,10 @@ def main(argv=sys.argv[1:]):
     srv = StatusServer(("0.0.0.0", opts["status_port"]), make_handler(jb))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     log.info("status page on :%d (HA ingress)", opts["status_port"])
+    start_request_page(jb, opts)
     if opts.get("mqtt_username"):
         from .mqtt import MqttBridge
-        jb.mqtt = MqttBridge(opts, __version__, jb.set_autopilot, jb.set_acl)
+        jb.mqtt = MqttBridge(opts, __version__, jb.set_autopilot, jb.set_acl, jb.set_requests)
     else:
         log.info("no mqtt_username: no HA entities")
     try:

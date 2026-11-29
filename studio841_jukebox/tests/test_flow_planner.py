@@ -87,6 +87,36 @@ class Planner(unittest.TestCase):
         self.assertEqual(planner.recently_played(cat, {"c": now - 60}, now, 3), {"a", "c"})
         self.assertEqual(planner.recently_played(cat, {}, now, 0), set())
 
+    def test_fallbacks_space_artists_when_the_pool_allows(self):
+        last = {"path": "now", "artist": "Cameo", "bpm": str(60 / 128), "key": "4"}
+        cat = [dict(song("c1", 128, 4), artist="Cameo"), dict(song("m1", 100, 13), artist="Madonna")]
+        fb = planner.next_fallback(last, cat, set(), rng=random.Random(1), top=1, avoid_artists={"cameo"})
+        self.assertEqual(fb["path"], "m1")  # flows worse, but Cameo just played
+        only = [dict(song("c1", 128, 4), artist="Cameo")]
+        fb = planner.next_fallback(last, only, set(), top=1, avoid_artists={"cameo"})
+        self.assertEqual(fb["path"], "c1")  # spacing gives way rather than leave a gap
+
+    def test_recent_artists(self):
+        automix = [{"artist": "A"}, {"artist": "b "}, {}, {"artist": "C"}]
+        self.assertEqual(planner.recent_artists(automix, 3), {"b", "c"})
+
+    def test_least_recent_repeats_the_song_played_longest_ago(self):
+        # 2026-11-28: `party` had 8 songs and the runway ran dry at 12:48, so the music stopped
+        now = 1_793_060_000
+        cat = [{"path": "a", "lastplay": str(now - 600)}, {"path": "b", "lastplay": str(now - 3000)},
+               {"path": "c", "lastplay": str(now - 2000)}, {"path": "q", "lastplay": str(now - 9000)}]
+        played = {"c": now - 4000}  # VirtualDJ's lastplay is the later of the two
+        self.assertEqual(planner.least_recent(cat, played, queued={"q"}, top=1)["path"], "b")
+        self.assertIsNone(planner.least_recent(cat, {}, queued={"a", "b", "c", "q"}))
+
+    def test_first_free_slot_skips_a_song_already_loaded(self):
+        automix = [song("now"), song("next"), song("after")]
+        decks = {"1": {"loaded": True, "path": "now"}, "2": {"loaded": True, "path": "next"}}
+        self.assertEqual(planner.first_free(automix, decks), 2)
+        decks["2"] = {"loaded": True, "path": "something else"}
+        self.assertEqual(planner.first_free(automix, decks), 1)
+        self.assertEqual(planner.first_free(automix, {}), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
