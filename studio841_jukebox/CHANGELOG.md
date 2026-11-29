@@ -6,6 +6,9 @@
   two-song loop at the bottom (Pet Shop Boys, Donna Summer, Pet Shop Boys...), and a guest pick
   near the top never played. Now "playing" is the list entry on the audible deck. Guest picks,
   wait times, the runway, Now playing, Up next and Queue all count from there.
+- If the song playing isn't in the list at all, it is Now playing and the top of the list is Up
+  next. VirtualDJ took Lisa Stansfield out of the list as it started, after a double-click on the
+  top song (2026-11-29 15:25). Autopilot never re-adds a song that's on a deck.
 - When Automix is part-way down its list, the log and the status page say so once: the songs above
   won't play until you double-click the top song in VirtualDJ. HA's Queue has a `skipped`
   attribute with the count.

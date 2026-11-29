@@ -173,7 +173,7 @@ class Jukebox:
     def ahead(self, automix):
         """The Automix list from the song playing on: what will actually play. Logs when Automix
         is part-way down its list, because the songs above it then never play."""
-        cur = planner.playing_index(automix, self.decks)
+        ahead, _, cur = planner.where(automix, self.decks)
         with self.lock:
             before, self.status["skipped"] = self.status["skipped"], cur
         if cur and cur != before:
@@ -181,7 +181,7 @@ class Jukebox:
                         "Double-click the top song in VirtualDJ to start from there.", cur + 1, len(automix), cur)
         elif before and not cur:
             log.info("Automix is playing from the top of its list again")
-        return automix[cur:]
+        return ahead
 
     def place_picks(self, automix, decks, now):
         """Drop each pending guest pick where its turn and the flow put it, counting from the song
@@ -192,10 +192,9 @@ class Jukebox:
                 self.book.failed(pick, "queued")
                 continue
             song = self.resolve(pick.song)
-            cur = planner.playing_index(automix, decks)
-            view = automix[cur:]
+            view, offset, _ = planner.where(automix, decks)
             start = planner.first_free(view, decks)
-            pos = cur + planner.insert_position(view, song, pick.key, self.book.guest_of(), start=start)
+            pos = offset + planner.insert_position(view, song, pick.key, self.book.guest_of(), start=start)
             try:
                 automix = self.vdj.add_to_automix(song, pos)
             except Exception as e:
@@ -204,12 +203,12 @@ class Jukebox:
                     automix = self.vdj.automix()
                 except Exception as e2:
                     self.error("reading Automix after a failed drop", e2)
-                if not any(s.get("path") == path for s in automix[cur + 1:]):
+                if not any(s.get("path") == path for s in automix[max(offset + 1, 0):]):
                     self.book.failed(pick, "failed")
                     continue
             log.info("guest pick: %s - %s for %s at %d", pick.song.get("artist"), pick.song.get("title"),
                      pick.name, pos)
-            self.book.placed(pick, automix[planner.playing_index(automix, decks):], decks)
+            self.book.placed(pick, planner.where(automix, decks)[0], decks)
             self.played[path] = now
         return automix
 
@@ -231,8 +230,9 @@ class Jukebox:
         return dict(song, **match) if match else song
 
     def top_up(self, automix, now):
-        ahead = automix[planner.playing_index(automix, self.decks):]  # the runway counts from the song playing
-        queued = {s.get("path") for s in automix} | {p.song["path"] for p in self.book.take()}
+        ahead = planner.where(automix, self.decks)[0]  # the runway counts from the song playing
+        queued = ({s.get("path") for s in automix} | {p.song["path"] for p in self.book.take()}
+                  | {d.get("path") for d in self.decks.values() if d.get("loaded")})
         exclude = planner.recently_played(self.catalogue, self.played, now, self.opts["history_hours"]) | queued
         short = planner.runway_short(ahead, 1, self.opts["runway"])
         if not short:  # say so before the runway needs a song, and after a restart

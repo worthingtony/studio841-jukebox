@@ -297,6 +297,40 @@ class AutomixCursor(unittest.TestCase):
         self.assertEqual(vdj.adds, [("fresh", 7)])  # 1 queued after Donna, so 1 short; at the end
 
 
+class PlayingSongLeftTheList(unittest.TestCase):
+    """2026-11-29 15:25: after a double-click on the top song, Lisa Stansfield played on deck 1
+    but was no longer in the Automix list; Kim Wilde, at the top, was next."""
+    LIST = [s("kim"), s("stacey"), s("paul")]
+    DECKS = {"1": {"loaded": True, "audible": True, "path": "lisa", "artist": "Lisa Stansfield",
+                   "title": "All Around the World", "pos": 0.5}}
+
+    def test_now_playing_is_the_deck_and_the_top_is_up_next(self):
+        jb = jukebox(ListVdj(self.LIST), [])
+        jb.decks = self.DECKS
+        ahead = jb.ahead(self.LIST)
+        self.assertEqual([x["path"] for x in ahead], ["lisa", "kim", "stacey", "paul"])
+        self.assertEqual(jb.status["skipped"], 0)
+
+    def test_a_guest_pick_can_go_first(self):
+        vdj = ListVdj(self.LIST)
+        jb = jukebox(vdj, [s("p1")], requests=True)
+        jb.decks = self.DECKS
+        jb.book.update(jb.ahead(vdj.automix()), self.DECKS, connected=True, automix_on=True)
+        jb.book.submit(main.guests.song_id("p1"), "Ann")
+        with mock.patch.object(main.log, "info"):
+            jb.place_picks(vdj.automix(), self.DECKS, time.time())
+        self.assertEqual(vdj.adds, [("p1", 0)])  # Kim isn't loaded yet, so the pick plays next
+
+    def test_autopilot_never_repeats_the_song_playing(self):
+        vdj = ListVdj([])
+        jb = jukebox(vdj, [s("lisa")], autopilot=True, runway=1, history_hours=0)
+        jb.decks = self.DECKS
+        with mock.patch.object(main.log, "warning"):
+            jb.top_up(vdj.automix(), time.time())
+        self.assertEqual(vdj.adds, [])
+        self.assertEqual(jb.status["ran_out"], "empty")
+
+
 class RanOutWhileFull(unittest.TestCase):
     def test_says_so_before_the_runway_needs_a_song(self):
         # 0.3.x set it only when adding, so after a restart it read off until the next top-up
