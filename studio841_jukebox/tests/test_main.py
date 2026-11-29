@@ -66,13 +66,22 @@ class Loop(unittest.TestCase):
 
 
 class ListVdj:
-    """An Automix list that takes drops, for top-up and guest-pick tests."""
+    """An Automix list that takes drops, for top-up and guest-pick tests. `found` is what
+    VirtualDJ's own search answers (an exception to raise one)."""
 
-    def __init__(self, automix, fail_add=False, lands=True):
+    def __init__(self, automix, fail_add=False, lands=True, found=()):
         self.list, self.fail_add, self.lands, self.adds = list(automix), fail_add, lands, []
+        self.found, self.searches, self.added = found, [], []
+
+    def folder(self, path, **kw):
+        self.searches.append(path)
+        if isinstance(self.found, Exception):
+            raise self.found
+        return list(self.found)
 
     def add_to_automix(self, song, position):
         self.adds.append((song["path"], position))
+        self.added.append(dict(song))
         if self.lands:
             self.list.insert(position, song)
         if self.fail_add:
@@ -194,6 +203,74 @@ class GuestPicks(unittest.TestCase):
         self.submit(self.jb, "p1", "Ann")
         self.jb.place_picks(self.vdj.automix(), {}, time.time())
         self.assertEqual(self.jb.book.names(), {"p1": "Ann"})
+
+
+class ApplePicks(unittest.TestCase):
+    """A guest's pick from Apple's search: VirtualDJ's own entry if its search finds the same
+    id (it carries tempo and key), else the Apple id alone."""
+    WHITNEY = {"id": "ap:840431935", "path": "netsearch://ap840431935", "artist": "Whitney Houston",
+               "title": "I Wanna Dance with Somebody (Who Loves Me)", "length": "4:53", "explicit": False}
+
+    def place(self, found):
+        class Source:
+            def search(s, q):
+                return [self.WHITNEY]
+
+            def get(s, sid):
+                return self.WHITNEY if sid == self.WHITNEY["id"] else None
+        self.vdj = ListVdj([s("now"), s("fb1")], found=found)
+        jb = jukebox(self.vdj, [], requests=True)
+        jb.book.source = Source()
+        jb.book.update(self.vdj.automix(), {}, connected=True, automix_on=True)
+        jb.book.search("whitney")
+        pick, err = jb.book.submit("ap:840431935", "Ann")
+        self.assertIsNone(err)
+        with mock.patch.object(main.log, "info"):
+            jb.place_picks(self.vdj.automix(), {}, time.time())
+        return pick
+
+    def test_matched_in_virtualdjs_search(self):
+        entry = {"path": "netsearch://ap840431935", "artist": "Whitney Houston", "title": "I Wanna Dance with Somebody",
+                 "bpm": "0.5", "key": "13", "length": "04:53"}
+        pick = self.place([{"path": "netsearch://ap1"}, entry])
+        self.assertEqual(self.vdj.searches, ["search://Whitney Houston I Wanna Dance with Somebody"])
+        self.assertEqual(self.vdj.added[0]["bpm"], "0.5")  # VirtualDJ's entry, tempo and key included
+        self.assertTrue(pick.result["ok"])
+
+    def test_not_found_goes_in_by_apple_id(self):
+        pick = self.place([{"path": "netsearch://ap1"}])
+        self.assertEqual(self.vdj.adds, [("netsearch://ap840431935", 1)])
+        self.assertNotIn("bpm", self.vdj.added[0])
+        self.assertTrue(pick.result["ok"])
+
+    def test_a_failed_search_still_adds_it(self):
+        self.place(TimeoutError("no listing"))
+        self.assertEqual(self.vdj.adds, [("netsearch://ap840431935", 1)])
+
+    def test_catalogue_picks_need_no_search(self):
+        vdj = ListVdj([s("now")])
+        jb = jukebox(vdj, [s("p1")], requests=True)
+        jb.book.update(vdj.automix(), {}, connected=True, automix_on=True)
+        jb.book.submit(main.guests.song_id("p1"), "Ann")
+        with mock.patch.object(main.log, "info"):
+            jb.place_picks(vdj.automix(), {}, time.time())
+        self.assertEqual(vdj.searches, [])
+
+
+class RanOutWhileFull(unittest.TestCase):
+    def test_says_so_before_the_runway_needs_a_song(self):
+        # 0.3.x set it only when adding, so after a restart it read off until the next top-up
+        now = time.time()
+        cat = [s("a", lastplay=str(now - 60)), s("b", lastplay=str(now - 120))]
+        vdj = ListVdj([s("now"), s("a")])
+        jb = jukebox(vdj, cat, autopilot=True, runway=1)
+        with mock.patch.object(main.log, "warning"):
+            jb.top_up(vdj.automix(), now)
+        self.assertEqual(vdj.adds, [])
+        self.assertEqual(jb.status["ran_out"], "repeating")
+        jb.catalogue.append(s("fresh"))
+        jb.top_up(vdj.automix(), now)
+        self.assertIsNone(jb.status["ran_out"])
 
 
 class RequestPageStart(unittest.TestCase):

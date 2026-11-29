@@ -13,7 +13,7 @@ Options come from /data/options.json (the HA app) or --options FILE.
 import json, logging, os, signal, sys, threading, time
 import socketserver
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from . import __version__, flow, guests, planner
+from . import __version__, flow, guests, planner, sources
 from .vdjremote import VdjRemote, ZeroconfAdvertiser, DnsSdAdvertiser
 
 log = logging.getLogger("jukebox")
@@ -24,6 +24,8 @@ DEFAULTS = {"remote_name": "Studio 841 Jukebox", "remote_port": 4250, "status_po
             # The request page: its own port on the host, open to these networks only
             "requests": False, "request_port": 8842, "request_networks": "172.16.0.0/24",
             "max_per_name": 2, "max_guest_picks": 10,
+            # Guests may search any song (Apple's catalogue), not only the catalogue playlist
+            "open_search": True, "search_country": "US",
             # Mosquitto publishes 1883 on the host, and the app shares the host's network
             "mqtt_host": "127.0.0.1", "mqtt_port": 1883}
 
@@ -56,7 +58,9 @@ class Jukebox:
         self.played = {}  # path -> time last seen on a deck
         self.mqtt = None      # MqttBridge, when there is an MQTT login
         self.wake = threading.Event()  # a guest picked: tick now, not in 3 s
-        self.book = guests.RequestBook(opts["max_per_name"], opts["max_guest_picks"], on_submit=self.wake.set)
+        source = sources.AppleSearch(opts["search_country"]) if opts["open_search"] else None
+        self.book = guests.RequestBook(opts["max_per_name"], opts["max_guest_picks"], on_submit=self.wake.set,
+                                       source=source)
         self.book.set_open(opts["requests"])
 
     def changed(self):
@@ -89,7 +93,8 @@ class Jukebox:
             log.warning("autopilot: every song in the catalogue played within %d h; repeating the "
                         "ones played longest ago", self.opts["history_hours"])
         elif value == "empty":
-            log.warning("runway short by %d but the catalogue has nothing left to add", short)
+            log.warning("autopilot: every catalogue song is queued already; nothing left to add (runway short by %d)",
+                        short)
         else:
             log.info("autopilot: new songs to add again")
         self.changed()
@@ -168,10 +173,11 @@ class Jukebox:
             if any(s.get("path") == path for s in automix):  # autopilot queued it meanwhile
                 self.book.failed(pick, "queued")
                 continue
+            song = self.resolve(pick.song)
             start = planner.first_free(automix, decks)
-            pos = planner.insert_position(automix, pick.song, pick.key, self.book.guest_of(), start=start)
+            pos = planner.insert_position(automix, song, pick.key, self.book.guest_of(), start=start)
             try:
-                automix = self.vdj.add_to_automix(pick.song, pos)
+                automix = self.vdj.add_to_automix(song, pos)
             except Exception as e:
                 self.error("adding a guest pick", e)
                 try:  # the drop may have landed somewhere else
@@ -187,13 +193,34 @@ class Jukebox:
             self.played[path] = now
         return automix
 
+    def resolve(self, song):
+        """A pick from Apple's search: VirtualDJ's own entry for it, if VirtualDJ's search finds the
+        same id (that entry carries tempo and key, so the planner can place it by flow), else the
+        Apple id alone. The search words are Apple's artist and title, not what the guest typed."""
+        if not song["path"].startswith(sources.APPLE_PREFIX):
+            return song
+        terms = sources.search_terms(song)
+        try:
+            found = self.vdj.folder("search://" + terms, timeout=6, settle=1.0)
+        except Exception as e:  # slow or no answer: the id alone will do
+            log.info("VirtualDJ's search for %r didn't answer (%s); adding by Apple id", terms, e)
+            return song
+        match = next((s for s in found if s.get("path") == song["path"]), None)
+        log.info("%s - %s: %s", song.get("artist"), song.get("title"),
+                 "found in VirtualDJ's search" if match else "not in VirtualDJ's search; adding by Apple id")
+        return dict(song, **match) if match else song
+
     def top_up(self, automix, now):
         start = 1
-        short = planner.runway_short(automix, start, self.opts["runway"])
-        if not short:
-            return
         queued = {s.get("path") for s in automix} | {p.song["path"] for p in self.book.take()}
         exclude = planner.recently_played(self.catalogue, self.played, now, self.opts["history_hours"]) | queued
+        short = planner.runway_short(automix, start, self.opts["runway"])
+        if not short:  # say so before the runway needs a song, and after a restart
+            if any(s.get("path") not in exclude for s in self.catalogue):
+                self.set_ran_out(None)
+            else:
+                self.set_ran_out("repeating" if any(s.get("path") not in queued for s in self.catalogue) else "empty")
+            return
         last = automix[-1] if automix else None
         avoid = planner.recent_artists(automix)
         song = planner.next_fallback(last, self.catalogue, exclude, avoid_artists=avoid)

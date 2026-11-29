@@ -17,7 +17,9 @@ decisions and the protocol evidence live in
 | 0.2.1 | No repeats across restarts (VirtualDJ's lastplay); quicker stall recovery; MQTT access-list self-check |
 | 0.2.2 | The ACL self-check proves itself: a retained probe comes back only if the list is off |
 | 0.3.0 | **Guest requests, kiosk first:** a request page on its own port (round-robin by name, flow-aware slots, per-name and total caps), a Requests switch in HA; autopilot repeats the oldest song rather than go silent, and a Ran out of songs sensor says so |
-| next | TV page, phones on the guest Wi-Fi (homelab#98), open search with approve/deny |
+| 0.3.1 | The request page doesn't say "Playing now" while Automix is off |
+| 0.4.0 | **Open search:** guests can search any song in Apple's catalogue (VirtualDJ streams Apple Music by Apple's own ids); Ran out of songs stays right across restarts |
+| next | TV page, phones on the guest Wi-Fi (homelab#98), GeniusDJ for autopilot |
 
 ## Install
 Settings → Apps → App store → ⋮ → Repositories → add `https://github.com/worthingtony/studio841-jukebox`,
@@ -33,6 +35,7 @@ studio841_jukebox/
   jukebox/flow.py          tempo and key (Camelot) scoring
   jukebox/planner.py       round-robin + flow slot choice, fallback runway
   jukebox/guests.py        guest-pick rules: names, caps, waits (no I/O)
+  jukebox/sources.py       open search: Apple's catalogue (iTunes Search API)
   jukebox/requestpage.py   the request page server (its own port)
   jukebox/main.py          the service and status page
   tests/                   cd studio841_jukebox && python3 -m unittest discover tests
