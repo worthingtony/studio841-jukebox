@@ -415,14 +415,28 @@ class Suggested(unittest.TestCase):
         self.assertNotIn("w_queued", got)
         self.assertIn("w_far", got)
 
+    def test_one_card_per_song_not_per_version(self):
+        # 2026-11-29 16:39: "West End Girls" and "Never Ever" each appeared twice (two albums)
+        now = time.time()
+        jb = jukebox(ListVdj([]), [])
+        jb.wider["x"] = (now, [dict(s("w1", "Pet Shop Boys"), title="West End Girls"),
+                               dict(s("w2", "Pet Shop Boys"), title="West End Girls (2018 Remaster)"),
+                               dict(s("w3", "Pet Shop Boys"), title="It's a Sin")])
+        jb.suggest([s("now")], now)
+        self.assertEqual(len(jb.book.suggested), 2)
+
     def test_refreshes_when_the_song_changes_not_every_tick(self):
         now = time.time()
         jb = jukebox(ListVdj([]), [])
         jb.wider["x"] = (now, [s("w1", "A")])
         jb.suggest([s("now")], now)
-        jb.wider["x"] = (now, [s("w2", "B")])
+        jb.wider["x"] = (now, [s("w2", "B")])               # same size pool, same song: no change
         jb.suggest([s("now")], now + 10)
         self.assertEqual(list(x["path"] for x in jb.book.suggested.values()), ["w1"])
+        jb.wider["y"] = (now, [s("w3", "C")])               # the pool grew: again
+        jb.suggest([s("now")], now + 15)
+        self.assertEqual(sorted(x["path"] for x in jb.book.suggested.values()), ["w2", "w3"])
+        jb.wider.pop("y")
         jb.suggest([s("next")], now + 20)
         self.assertEqual(list(x["path"] for x in jb.book.suggested.values()), ["w2"])
 
@@ -432,10 +446,12 @@ class FolderProbe(unittest.TestCase):
 
     def test_lists_the_root_and_any_genius_folder(self):
         class Vdj(ListVdj):
-            def children(self, path, timeout=3):
-                self.searches.append("children:" + path)
+            def children(self, path, flag=0, timeout=3):
+                self.searches.append(f"children:{path}:{flag}")
+                if path == "" and flag == 0:
+                    return [], '<foldercontent path="" total="0">'  # the wrong flag: no subfolders
                 return {"": [{"name": "Local Music", "path": "localmusic:"}, {"name": "GeniusDJ", "path": "geniusdj:"}],
-                        "geniusdj:": []}[path]
+                        "geniusdj:": []}[path], '<folderchildren path="" total="2">'
 
             def folder(self, path, **kw):
                 self.searches.append(path)
@@ -445,15 +461,16 @@ class FolderProbe(unittest.TestCase):
         with mock.patch.object(main.log, "info") as info:
             jb.probe_folders()
             jb.probe_folders()  # once per run
-        self.assertEqual(vdj.searches, ["children:", "children:geniusdj:", "geniusdj:"])
+        self.assertEqual(vdj.searches, ["children::0", "children::2", "children:geniusdj::2", "geniusdj:"])
+        self.assertEqual(jb.status["folders"]["flag"], 2)
         self.assertEqual(jb.status["folders"]["root"], [["Local Music", "localmusic:"], ["GeniusDJ", "geniusdj:"]])
         self.assertEqual(jb.status["folders"]["genius"], {"path": "geniusdj:", "songs": 1, "subfolders": 0})
         self.assertTrue(info.called)
 
     def test_a_failed_probe_does_not_stop_the_tick(self):
         class Vdj(ListVdj):
-            def children(self, path, timeout=3):
-                raise TimeoutError("no listing for ''")
+            def children(self, path, flag=0, timeout=3):
+                raise RuntimeError("connection lost")
         jb = jukebox(Vdj([]), [])
         with mock.patch.object(main.log, "info"):
             jb.probe_folders()

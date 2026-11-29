@@ -46,6 +46,8 @@ WIDER_EVERY, WIDER_STALE, WIDER_RETRY, WIDER_PER_ARTIST = 30, 6 * 3600, 600, 40
 # The request page's suggestions: this many, at most SUGGEST_PER_ARTIST by one artist, worked
 # out again when the song playing changes (or after SUGGEST_STALE seconds)
 SUGGEST_COUNT, SUGGEST_PER_ARTIST, SUGGEST_STALE = 12, 2, 300
+# Folder-request flags the probe tries for the root's subfolders (folder() sends 1: songs)
+PROBE_FLAGS = (0, 2, 3)
 
 # Ticks in a row that may fail before the connection is dropped so VirtualDJ dials again.
 # 0.1.0 went back to waiting after one failure while VirtualDJ still held the old connection,
@@ -198,18 +200,28 @@ class Jukebox:
         holds. Step one toward GeniusDJ suggestions: find its folder through the Remote."""
         if self.probed:
             return
-        self.probed, info = True, {}
+        self.probed, info = True, {"tries": []}
         try:
-            root = self.vdj.children("")
+            root = []
+            for flag in PROBE_FLAGS:  # which flag asks for subfolders isn't known yet
+                try:
+                    root, tag = self.vdj.children("", flag=flag)
+                except TimeoutError as e:
+                    tag = f"no answer ({e})"
+                info["tries"].append([flag, len(root), tag])
+                log.info("VirtualDJ root, flag %d: %d children; reply %s", flag, len(root), tag)
+                if root:
+                    info["flag"] = flag
+                    break
             info["root"] = [[c.get("name"), c.get("path")] for c in root]
             genius = next((c for c in root if "genius" in f"{c.get('name')}{c.get('path')}".lower()), None)
             note = "no GeniusDJ folder at the root"
             if genius:
-                subs = self.vdj.children(genius["path"])
+                subs, _ = self.vdj.children(genius["path"], flag=info["flag"])
                 held = self.vdj.folder(genius["path"], timeout=3, settle=0.5)
                 info["genius"] = {"path": genius["path"], "songs": len(held), "subfolders": len(subs)}
                 note = f"GeniusDJ at {genius['path']!r} holds {len(held)} songs and {len(subs)} subfolders"
-            log.info("VirtualDJ folders: %s; %s", ", ".join(f"{n} ({p})" for n, p in info["root"]), note)
+            log.info("VirtualDJ folders: %s; %s", ", ".join(f"{n} ({p})" for n, p in info["root"]) or "none listed", note)
         except Exception as e:
             info["error"] = str(e)
             log.info("VirtualDJ folder probe didn't finish: %s", e)
@@ -221,19 +233,22 @@ class Jukebox:
         own list) that flow best from the song playing, at most SUGGEST_PER_ARTIST per artist."""
         ahead = planner.where(automix, self.decks)[0]
         playing = ahead[0] if ahead else None
-        path = (playing or {}).get("path")
-        if path == self.suggest_for and now - self.suggest_at < SUGGEST_STALE and self.book.suggested:
+        # again when the song changes or the pool grows (after a restart the artist searches arrive
+        # one every 30 s; 0.6.0 kept its first 2 suggestions for 5 minutes)
+        key = ((playing or {}).get("path"), len(self.pool()))
+        if key == self.suggest_for and now - self.suggest_at < SUGGEST_STALE and self.book.suggested:
             return
-        self.suggest_for, self.suggest_at = path, now
+        self.suggest_for, self.suggest_at = key, now
         _, fresh, *_ = self.candidates(automix, now)
         cat = {s["path"] for s in self.catalogue}
         ranked = sorted((s for s in fresh if s["path"] not in cat),
                         key=lambda s: flow.score(playing, s) if playing else 0.5, reverse=True)
-        out, per = [], {}
+        out, per, seen = [], {}, set()
         for s in ranked:
-            a = planner.main_artist(s.get("artist")).casefold()
-            if per.get(a, 0) < SUGGEST_PER_ARTIST:
+            a, k = planner.main_artist(s.get("artist")).casefold(), planner.song_key(s)
+            if per.get(a, 0) < SUGGEST_PER_ARTIST and k not in seen:  # one card per song, not per version
                 per[a] = per.get(a, 0) + 1
+                seen.add(k)
                 out.append(s)
             if len(out) == SUGGEST_COUNT:
                 break
