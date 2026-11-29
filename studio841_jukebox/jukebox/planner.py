@@ -76,6 +76,14 @@ def recent_artists(automix, n=ARTIST_GAP):
     return {a for a in (_artist(s) for s in automix[-n:]) if a}
 
 
+def playing_index(automix, decks):
+    """Where Automix is in its list: the first entry that's on an audible deck, else 0.
+    Usually the top. Not always: on 2026-11-29 from 13:52 to 14:25 Automix played song 5 of 7,
+    and the songs above it never played. In a crossfade this is the outgoing song."""
+    paths = {d.get("path") for d in (decks or {}).values() if d.get("loaded") and d.get("audible") and d.get("path")}
+    return next((i for i, s in enumerate(automix) if s.get("path") in paths), 0)
+
+
 def first_free(automix, decks):
     """The first Automix index a new song may go at: 1, right after the song playing, or 2 if
     Automix has already loaded index 1 on the other deck."""

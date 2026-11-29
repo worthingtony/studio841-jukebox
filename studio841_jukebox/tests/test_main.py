@@ -257,6 +257,46 @@ class ApplePicks(unittest.TestCase):
         self.assertEqual(vdj.searches, [])
 
 
+class AutomixCursor(unittest.TestCase):
+    """2026-11-29: from 13:52 to 14:25 Automix played song 5 of 7. The app took the top song for
+    the one playing, so autopilot fed a two-song loop at the bottom and a guest pick near the
+    top never played. Now everything counts from the song on the audible deck."""
+    LIST = [s("lisa"), s("kim"), s("stacey"), s("paul"), s("pointer"), s("donna"), s("psb")]
+    DECKS = {"1": {"loaded": True, "audible": True, "path": "donna"}, "2": {"loaded": False}}
+
+    def test_ahead_starts_at_the_song_playing(self):
+        jb = jukebox(ListVdj(self.LIST), [])
+        jb.decks = self.DECKS
+        with mock.patch.object(main.log, "warning") as warn:
+            ahead = jb.ahead(self.LIST)
+            jb.ahead(self.LIST)
+        self.assertEqual([x["path"] for x in ahead], ["donna", "psb"])
+        self.assertEqual(jb.status["skipped"], 5)
+        self.assertEqual(warn.call_count, 1)  # once, not every tick
+        jb.decks = {"1": {"loaded": True, "audible": True, "path": "lisa"}}
+        with mock.patch.object(main.log, "info"):
+            self.assertEqual(len(jb.ahead(self.LIST)), 7)
+        self.assertEqual(jb.status["skipped"], 0)
+
+    def test_a_guest_pick_goes_right_after_the_song_playing(self):
+        vdj = ListVdj(self.LIST)
+        jb = jukebox(vdj, [s("p1")], requests=True)
+        jb.decks = self.DECKS
+        with mock.patch.object(main.log, "info"), mock.patch.object(main.log, "warning"):
+            jb.book.update(jb.ahead(vdj.automix()), self.DECKS, connected=True, automix_on=True)
+            jb.book.submit(main.guests.song_id("p1"), "Ann")
+            jb.place_picks(vdj.automix(), self.DECKS, time.time())
+        self.assertEqual(vdj.adds, [("p1", 6)])  # after Donna, not at 1 among the skipped songs
+
+    def test_autopilot_counts_the_runway_from_the_song_playing(self):
+        vdj = ListVdj(self.LIST)
+        jb = jukebox(vdj, [s("fresh")], autopilot=True, runway=2, history_hours=0)
+        jb.decks = self.DECKS
+        with mock.patch.object(main.log, "info"), mock.patch.object(main.log, "warning"):
+            jb.top_up(vdj.automix(), time.time())
+        self.assertEqual(vdj.adds, [("fresh", 7)])  # 1 queued after Donna, so 1 short; at the end
+
+
 class RanOutWhileFull(unittest.TestCase):
     def test_says_so_before_the_runway_needs_a_song(self):
         # 0.3.x set it only when adding, so after a restart it read off until the next top-up

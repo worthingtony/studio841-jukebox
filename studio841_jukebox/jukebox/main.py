@@ -53,9 +53,11 @@ class Jukebox:
                        "automix_on": None, "catalogue": 0, "autopilot": opts["autopilot"],
                        "requests": opts["requests"], "picked_by": {},
                        "ran_out": None,  # autopilot had nothing new: "repeating" or "empty"
+                       "skipped": 0,     # Automix list entries above the song playing (see ahead())
                        "last_error": None, "updated": None, "mqtt_acl": None}
         self.catalogue, self.catalogue_at = [], 0
         self.played = {}  # path -> time last seen on a deck
+        self.decks = {}   # the latest deck readings
         self.mqtt = None      # MqttBridge, when there is an MQTT login
         self.wake = threading.Event()  # a guest picked: tick now, not in 3 s
         source = sources.AppleSearch(opts["search_country"]) if opts["open_search"] else None
@@ -153,29 +155,47 @@ class Jukebox:
         if now - self.catalogue_at > 300 or not self.catalogue:
             self.catalogue, self.catalogue_at = self.vdj.folder(self.opts["catalogue"]), now
             self.book.set_catalogue(self.catalogue)
+        self.decks = decks
         automix = self.vdj.automix()
         automix_on = self.vdj.values.get(ids.get("automix_on"))
         log.debug("tick: catalogue %d, automix %d", len(self.catalogue), len(automix))
-        self.book.update(automix, decks, connected=True, automix_on=automix_on)
+        self.book.update(self.ahead(automix), decks, connected=True, automix_on=automix_on)
         automix = self.place_picks(automix, decks, now)
+        ahead = self.ahead(automix)
         with self.lock:
-            self.status.update(connected=True, decks=decks, automix=automix[:12], automix_count=len(automix),
+            self.status.update(connected=True, decks=decks, automix=ahead[:12], automix_count=len(ahead),
                                automix_on=automix_on, picked_by=self.book.names(),
                                catalogue=len(self.catalogue), updated=time.strftime("%H:%M:%S"))
         self.changed()
         if self.opts["autopilot"]:
             self.top_up(automix, now)
 
+    def ahead(self, automix):
+        """The Automix list from the song playing on: what will actually play. Logs when Automix
+        is part-way down its list, because the songs above it then never play."""
+        cur = planner.playing_index(automix, self.decks)
+        with self.lock:
+            before, self.status["skipped"] = self.status["skipped"], cur
+        if cur and cur != before:
+            log.warning("Automix is playing song %d of %d in its list; the %d above it won't play. "
+                        "Double-click the top song in VirtualDJ to start from there.", cur + 1, len(automix), cur)
+        elif before and not cur:
+            log.info("Automix is playing from the top of its list again")
+        return automix[cur:]
+
     def place_picks(self, automix, decks, now):
-        """Drop each pending guest pick where its turn and the flow put it. Returns the new list."""
+        """Drop each pending guest pick where its turn and the flow put it, counting from the song
+        playing (not the top of the list, which may have been skipped). Returns the new list."""
         for pick in self.book.take():
             path = pick.song["path"]
             if any(s.get("path") == path for s in automix):  # autopilot queued it meanwhile
                 self.book.failed(pick, "queued")
                 continue
             song = self.resolve(pick.song)
-            start = planner.first_free(automix, decks)
-            pos = planner.insert_position(automix, song, pick.key, self.book.guest_of(), start=start)
+            cur = planner.playing_index(automix, decks)
+            view = automix[cur:]
+            start = planner.first_free(view, decks)
+            pos = cur + planner.insert_position(view, song, pick.key, self.book.guest_of(), start=start)
             try:
                 automix = self.vdj.add_to_automix(song, pos)
             except Exception as e:
@@ -184,12 +204,12 @@ class Jukebox:
                     automix = self.vdj.automix()
                 except Exception as e2:
                     self.error("reading Automix after a failed drop", e2)
-                if not any(s.get("path") == path for s in automix[1:]):
+                if not any(s.get("path") == path for s in automix[cur + 1:]):
                     self.book.failed(pick, "failed")
                     continue
             log.info("guest pick: %s - %s for %s at %d", pick.song.get("artist"), pick.song.get("title"),
                      pick.name, pos)
-            self.book.placed(pick, automix, decks)
+            self.book.placed(pick, automix[planner.playing_index(automix, decks):], decks)
             self.played[path] = now
         return automix
 
@@ -211,10 +231,10 @@ class Jukebox:
         return dict(song, **match) if match else song
 
     def top_up(self, automix, now):
-        start = 1
+        ahead = automix[planner.playing_index(automix, self.decks):]  # the runway counts from the song playing
         queued = {s.get("path") for s in automix} | {p.song["path"] for p in self.book.take()}
         exclude = planner.recently_played(self.catalogue, self.played, now, self.opts["history_hours"]) | queued
-        short = planner.runway_short(automix, start, self.opts["runway"])
+        short = planner.runway_short(ahead, 1, self.opts["runway"])
         if not short:  # say so before the runway needs a song, and after a restart
             if any(s.get("path") not in exclude for s in self.catalogue):
                 self.set_ran_out(None)
@@ -252,6 +272,7 @@ async function load(){const s=await (await fetch('api/status')).json();const e=x
 let h=`<p class="${s.connected?'ok':'bad'}">${s.connected?'VirtualDJ connected':'VirtualDJ not connected'} · updated ${e(s.updated)} · autopilot ${s.autopilot?'on':'off'} · requests ${s.requests?'open':'closed'} · catalogue ${s.catalogue} songs</p>`;
 if(s.ran_out)h+=`<p class="bad">${s.ran_out=='repeating'?'Ran out of new songs: every catalogue song played in the last few hours, so autopilot is repeating the ones played longest ago.':'Ran out of songs: every catalogue song is queued already, so autopilot can add nothing.'} Add songs to the catalogue playlist.</p>`;
 if(s.mqtt_acl)h+=`<p class="${s.mqtt_acl.reads=='ok'?'ok':'bad'}">MQTT access list: ${s.mqtt_acl.reads=='ok'?'limited to its own topics':'OPEN, saw '+s.mqtt_acl.outside+' topics outside its own'} (checked ${e(s.mqtt_acl.at)}; retained probe ${e(s.mqtt_acl.probe)})</p>`;
+if(s.skipped)h+=`<p class="bad">Automix is playing song ${s.skipped+1} of its list: the ${s.skipped} above it won't play. Double-click the top song in VirtualDJ to start from there. The list below starts at the song playing.</p>`;
 if(s.last_error)h+=`<p class="bad">${e(s.last_error)}</p>`;
 h+='<h2>Decks</h2><table>';for(const[d,v]of Object.entries(s.decks||{}))h+=`<tr><td>${d}${v.audible?' ▶':''}</td><td>${v.loaded?e(v.artist)+' - '+e(v.title):'empty'}</td><td>${v.loaded&&v.pos!=null?Math.round(v.pos*100)+'%':''}</td><td>${v.bpm?Math.round(v.bpm)+' BPM':''}</td></tr>`;
 h+=`</table><h2>Automix ${s.automix_on==null?'':s.automix_on?'(on)':'(off)'} · ${s.automix_count} songs</h2><table>`;(s.automix||[]).forEach((x,i)=>h+=`<tr><td>${i}</td><td>${e(x.artist)} - ${e(x.title)}</td><td>${(s.picked_by||{})[x.path]?'for '+e(s.picked_by[x.path]):''}</td></tr>`);

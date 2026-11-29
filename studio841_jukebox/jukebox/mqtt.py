@@ -108,7 +108,8 @@ def payloads(status):
                  "position": round(deck["pos"], 3) if deck and deck.get("pos") is not None else None}
     picked_by = status.get("picked_by") or {}
     queue = {"songs": [song_name(s) for s in automix[1:]],
-             "picked_by": [picked_by.get(s.get("path")) for s in automix[1:]]}
+             "picked_by": [picked_by.get(s.get("path")) for s in automix[1:]],
+             "skipped": status.get("skipped") or 0}  # list entries above the song playing
     return {STATE: json.dumps(state), NOW: json.dumps(attrs), QUEUE: json.dumps(queue)}
 
 

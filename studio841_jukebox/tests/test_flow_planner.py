@@ -109,6 +109,20 @@ class Planner(unittest.TestCase):
         self.assertEqual(planner.least_recent(cat, played, queued={"q"}, top=1)["path"], "b")
         self.assertIsNone(planner.least_recent(cat, {}, queued={"a", "b", "c", "q"}))
 
+    def test_playing_index_follows_the_audible_deck(self):
+        # 2026-11-29 13:52-14:25: Automix played song 5 of 7 while the app took the top for it
+        automix = [song("lisa"), song("kim"), song("stacey"), song("paul"), song("pointer"), song("donna"), song("psb")]
+        decks = {"1": {"loaded": True, "audible": True, "path": "donna"}, "2": {"loaded": False}}
+        self.assertEqual(planner.playing_index(automix, decks), 5)
+        self.assertEqual(planner.playing_index(automix, {}), 0)                       # nothing playing
+        self.assertEqual(planner.playing_index(automix, {"1": {"loaded": True, "audible": True,
+                                                               "path": "not in the list"}}), 0)
+        self.assertEqual(planner.playing_index(automix, {"1": {"loaded": True, "audible": False,
+                                                               "path": "donna"}}), 0)  # loaded, silent
+        crossfade = {"1": {"loaded": True, "audible": True, "path": "kim"},
+                     "2": {"loaded": True, "audible": True, "path": "stacey"}}
+        self.assertEqual(planner.playing_index(automix, crossfade), 1)                # the outgoing song
+
     def test_first_free_slot_skips_a_song_already_loaded(self):
         automix = [song("now"), song("next"), song("after")]
         decks = {"1": {"loaded": True, "path": "now"}, "2": {"loaded": True, "path": "next"}}

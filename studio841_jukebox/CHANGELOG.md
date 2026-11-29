@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.1 - 2026-11-29
+- **Follows where Automix really is in its list.** On 2026-11-29 from 13:52 to 14:25, Automix
+  played song 6 of 7 while the app took the top song for the one playing. So autopilot fed a
+  two-song loop at the bottom (Pet Shop Boys, Donna Summer, Pet Shop Boys...), and a guest pick
+  near the top never played. Now "playing" is the list entry on the audible deck. Guest picks,
+  wait times, the runway, Now playing, Up next and Queue all count from there.
+- When Automix is part-way down its list, the log and the status page say so once: the songs above
+  won't play until you double-click the top song in VirtualDJ. HA's Queue has a `skipped`
+  attribute with the count.
+
 ## 0.4.0 - 2026-11-29
 - **Guests can search for any song**, not only the catalogue playlist (Tony, 2026-11-29: explicit
   songs are fine, no approval). The request page searches Apple's catalogue as they type and
