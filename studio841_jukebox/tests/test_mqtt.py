@@ -63,7 +63,7 @@ class Mqtt(unittest.TestCase):
                                  "now_playing": "Cameo - Candy", "up_next": "Madonna - Holiday", "queue": 6})
         now = json.loads(p[mqtt.NOW])
         self.assertEqual((now["bpm"], now["key"], now["position"]), (112.0, "C#", 0.29))
-        self.assertEqual(json.loads(p[mqtt.QUEUE]), {"songs": ["Madonna - Holiday"], "picked_by": [None]})
+        self.assertEqual(json.loads(p[mqtt.QUEUE]), {"songs": ["Madonna - Holiday"], "picked_by": [None], "skipped": 0})
 
     def test_queue_names_who_picked_each_song(self):
         status = {"connected": True, "automix_on": True, "picked_by": {"p2": "Ann"},

@@ -76,6 +76,27 @@ def recent_artists(automix, n=ARTIST_GAP):
     return {a for a in (_artist(s) for s in automix[-n:]) if a}
 
 
+def where(automix, decks):
+    """Where Automix is in its list, from the audible deck: (ahead, offset, skipped).
+    `ahead` runs from the song playing on (ahead[0] is playing, as the rest of the app expects);
+    ahead[r] is automix[offset + r]; `skipped` counts list entries above the song playing.
+    - The song playing is in the list at i: ahead = automix[i:]. Usually i is 0. Not always:
+      on 2026-11-29 from 13:52 to 15:22 Automix played entries 6 and 7 of 7 in a loop, and the
+      songs above them never played. In a crossfade, the outgoing song.
+    - It isn't in the list: VirtualDJ had taken it out as it started (seen 2026-11-29 15:25,
+      after a double-click on the top song). ahead = [it] + automix, offset -1.
+    - Nothing audible: the top counts as playing, as before 0.4.1."""
+    audible = [d for d in (decks or {}).values() if d.get("loaded") and d.get("audible") and d.get("path")]
+    paths = {d["path"] for d in audible}
+    i = next((i for i, s in enumerate(automix) if s.get("path") in paths), None)
+    if i is not None:
+        return list(automix[i:]), i, i
+    if audible:
+        d = max(audible, key=lambda d: d.get("pos") or 0)
+        return [{"path": d["path"], "artist": d.get("artist"), "title": d.get("title")}] + list(automix), -1, 0
+    return list(automix), 0, 0
+
+
 def first_free(automix, decks):
     """The first Automix index a new song may go at: 1, right after the song playing, or 2 if
     Automix has already loaded index 1 on the other deck."""
