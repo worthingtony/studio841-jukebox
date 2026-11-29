@@ -153,6 +153,27 @@ class Planner(unittest.TestCase):
         self.assertFalse(ok("Prince Royce", "Darte un Beso", "Prince"))           # another artist
         self.assertFalse(planner.wider_ok({"artist": "Pet Shop Boys", "title": "x"}, "Pet Shop Boys"))  # no path
 
+    def test_is_live(self):
+        # 2026-11-29: party's Generation X song was the BBC concert recording, by its title, remix and album
+        gx = {"artist": "Generation X", "title": "Dancing with Myself (Bbc in Concert: Live at Paris Theatre, 1 January 1981)",
+              "remix": "Bbc in Concert: Live at Paris Theatre, 1 January 1981", "album": "Bbc in Concert (1 January 1981)"}
+        self.assertTrue(planner.is_live(gx))
+        self.assertTrue(planner.is_live({"title": "It's a Sin", "album": "Discovery (Live in Rio)"}))
+        self.assertTrue(planner.is_live({"title": "Bad Girls", "remix": "Live"}))
+        self.assertTrue(planner.is_live({"title": "Heart (Live Version)"}))
+        self.assertTrue(planner.is_live({"title": "Layla", "album": "Unplugged"}))
+        for not_live in ({"title": "Live to Tell"}, {"title": "Live and Let Die"}, {"title": "Kids in America"},
+                         {"title": "Alive", "album": "Alive"}, {"title": "Axis", "remix": "Clean [Quick Mix]"}):
+            self.assertFalse(planner.is_live(not_live), not_live)
+
+    def test_quick_mixes(self):
+        axis = {"title": "Axis", "remix": "Clean [Quick Mix]"}
+        self.assertTrue(planner.is_quick_mix(axis))
+        self.assertTrue(planner.hidden(axis))
+        self.assertFalse(planner.hidden(axis, quick_mixes=True))
+        self.assertTrue(planner.hidden({"title": "Heart (Live Version)"}, quick_mixes=True))  # live: always
+        self.assertFalse(planner.is_quick_mix({"title": "Never Ever", "remix": "Brian Power Club Mix [Single]"}))
+
     def test_song_key_is_one_song_across_versions(self):
         a = {"artist": "Prince", "title": "Kiss"}
         self.assertEqual(planner.song_key(a), planner.song_key({"artist": "prince", "title": "Kiss (Remastered)"}))

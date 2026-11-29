@@ -216,6 +216,12 @@ class OpenSearch(unittest.TestCase):
         b.search("candy")
         self.assertEqual(b.submit("ap:7", "Ann")[1], "queued")
 
+    def test_live_versions_are_left_out(self):
+        live = {"id": "ap:9", "path": "netsearch://ap9", "artist": "Whitney Houston", "title": "I Will Always Love You",
+                "album": "Live at the Concert for a New South Africa"}
+        b = book(source=FakeSource([live] + APPLE[:1]))
+        self.assertEqual([r["id"] for r in b.search("whitney")["results"]], ["ap:1"])
+
     def test_busy_or_off(self):
         self.assertEqual(book(source=FakeSource(APPLE, busy=True)).search("x y"), {"results": [], "busy": True})
         self.assertEqual(book().search("whitney"), {"results": [], "off": True})

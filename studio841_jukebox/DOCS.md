@@ -18,6 +18,9 @@ Drives VirtualDJ's Automix from Home Assistant by posing as a **VirtualDJ Remote
   - **In VirtualDJ, turn off "only search online catalogs when there are no local results"**
     (Settings → Options), and limit online search to catalogs you subscribe to. Otherwise a
     search for an artist in your catalogue finds only your own copy.
+- **quick_mixes** - off by default: DJ-pool short edits ("Quick Mix", "Quick Hit", "Short Edit")
+  are left out of autopilot, suggestions, the party list and search. Live versions are always
+  left out.
 - **history_hours** - autopilot doesn't repeat a song within this many hours. If every song
   has played in that time, it repeats the one played longest ago rather than let the music
   stop, and *Ran out of songs* turns on in HA. A small catalogue runs out fast: at about 15

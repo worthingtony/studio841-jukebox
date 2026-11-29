@@ -47,6 +47,8 @@ def apple_song(hit):
             "title": hit.get("trackName") or ""}
     if hit.get("trackTimeMillis"):
         song["length"] = _length(hit["trackTimeMillis"])
+    if hit.get("collectionName"):
+        song["album"] = hit["collectionName"]  # for the live-version filter; not shown
     song.update(explicit=hit.get("trackExplicitness") == "explicit", source="Apple Music")
     return song
 

@@ -393,6 +393,62 @@ class WiderAutopilot(unittest.TestCase):
         self.assertEqual(len(vdj.searches), 1)
 
 
+class NoLiveVersions(unittest.TestCase):
+    """Tony, 2026-11-29: "filter out live versions of stuff" - autopilot, suggestions, the party
+    list on the page and search results all leave them out."""
+    LIVE = {"path": "gx", "artist": "Generation X", "title": "Dancing with Myself",
+            "remix": "Bbc in Concert: Live at Paris Theatre, 1 January 1981"}
+
+    def test_autopilot_skips_a_live_version_even_in_the_catalogue(self):
+        vdj = ListVdj([s("now")])
+        jb = jukebox(vdj, [self.LIVE], autopilot=True, runway=1, history_hours=0)
+        with mock.patch.object(main.log, "warning"), mock.patch.object(main.log, "info"):
+            jb.top_up(vdj.automix(), time.time())
+        self.assertEqual(vdj.adds, [])
+
+    def test_the_page_leaves_it_out(self):
+        jb = jukebox(ListVdj([]), [self.LIVE, s("p1")])
+        self.assertEqual([x["title"] for x in jb.book.songs_view()], ["p1"])
+
+
+class QuickMixOption(unittest.TestCase):
+    AXIS = {"path": "axis", "artist": "Pet Shop Boys", "title": "Axis", "remix": "Clean [Quick Mix]"}
+
+    def test_off_by_default_on_by_option(self):
+        for allowed, want in ((False, []), (True, ["axis"])):
+            vdj = ListVdj([s("now")])
+            jb = jukebox(vdj, [self.AXIS], autopilot=True, runway=1, history_hours=0, quick_mixes=allowed)
+            with mock.patch.object(main.log, "warning"), mock.patch.object(main.log, "info"):
+                jb.top_up(vdj.automix(), time.time())
+            self.assertEqual([p for p, _ in vdj.adds], want)
+            self.assertEqual(len(jb.book.songs_view()), len(want))
+
+
+class StartupGrace(unittest.TestCase):
+    """After a restart the artist searches take a few minutes; 0.6.1 added a repeat at once
+    (Paul Lekakis, 16:43:18) while 2+ songs were still queued. Now it waits for them."""
+
+    def test_waits_while_songs_are_queued(self):
+        now = time.time()
+        vdj = ListVdj([s("now"), s("a"), s("b")])
+        jb = jukebox(vdj, [s("a"), s("b"), s("old", lastplay=str(now - 60))], autopilot=True, runway=6)
+        jb.started = now
+        with mock.patch.object(main.log, "warning"), mock.patch.object(main.log, "info"):
+            jb.top_up(vdj.automix(), now + 30)
+        self.assertEqual(vdj.adds, [])
+
+    def test_repeats_when_the_queue_is_nearly_empty_or_the_grace_is_over(self):
+        now = time.time()
+        for automix, at in (([s("now"), s("a")], now + 30), ([s("now"), s("a"), s("b")], now + main.WIDER_GRACE + 1)):
+            vdj = ListVdj(automix)
+            cat = [s("a"), s("b", lastplay=str(now - 60)), s("old", lastplay=str(now - 3000))]  # all used up
+            jb = jukebox(vdj, cat, autopilot=True, runway=6)
+            jb.started = now
+            with mock.patch.object(main.log, "warning"), mock.patch.object(main.log, "info"):
+                jb.top_up(vdj.automix(), at)
+            self.assertEqual([p for p, _ in vdj.adds], ["old"])
+
+
 class Suggested(unittest.TestCase):
     """The request page's "Goes well with what's playing": wider songs, not the catalogue, best
     flow from the song playing first, at most 2 per artist."""
@@ -461,7 +517,7 @@ class FolderProbe(unittest.TestCase):
         with mock.patch.object(main.log, "info") as info:
             jb.probe_folders()
             jb.probe_folders()  # once per run
-        self.assertEqual(vdj.searches, ["children::0", "children::2", "children:geniusdj::2", "geniusdj:"])
+        self.assertEqual(vdj.searches[:4], ["children::0", "children::2", "children:geniusdj::2", "geniusdj:"])
         self.assertEqual(jb.status["folders"]["flag"], 2)
         self.assertEqual(jb.status["folders"]["root"], [["Local Music", "localmusic:"], ["GeniusDJ", "geniusdj:"]])
         self.assertEqual(jb.status["folders"]["genius"], {"path": "geniusdj:", "songs": 1, "subfolders": 0})

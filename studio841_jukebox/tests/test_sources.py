@@ -22,8 +22,11 @@ class Apple(unittest.TestCase):
         s = sources.apple_song(HIT)
         self.assertEqual(s, {"id": "ap:840431935", "path": "netsearch://ap840431935", "artist": "Whitney Houston",
                              "title": "I Wanna Dance with Somebody (Who Loves Me)", "length": "4:53",
-                             "explicit": False, "source": "Apple Music"})
+                             "album": "Whitney", "explicit": False, "source": "Apple Music"})
         self.assertTrue(sources.apple_song(dict(HIT, trackExplicitness="explicit"))["explicit"])
+
+    def test_keeps_the_album_for_the_live_filter(self):
+        self.assertEqual(sources.apple_song(dict(HIT, collectionName="Live at Wembley"))["album"], "Live at Wembley")
 
     def test_skips_what_is_not_a_streamable_song(self):
         for bad in (dict(HIT, kind="music-video"), dict(HIT, isStreamable=False), dict(HIT, trackId="12x"),
