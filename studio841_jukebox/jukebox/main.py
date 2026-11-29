@@ -26,7 +26,7 @@ DEFAULTS = {"remote_name": "Studio 841 Jukebox", "remote_port": 4250, "status_po
             "max_per_name": 2, "max_guest_picks": 10,
             # Guests may search any song (Apple's catalogue), not only the catalogue playlist
             "open_search": True, "search_country": "US",
-            "autopilot_artists": True,
+            "autopilot_artists": True, "quick_mixes": False,
             # Mosquitto publishes 1883 on the host, and the app shares the host's network
             "mqtt_host": "127.0.0.1", "mqtt_port": 1883}
 
@@ -84,7 +84,7 @@ class Jukebox:
         self.wake = threading.Event()  # a guest picked: tick now, not in 3 s
         source = sources.AppleSearch(opts["search_country"]) if opts["open_search"] else None
         self.book = guests.RequestBook(opts["max_per_name"], opts["max_guest_picks"], on_submit=self.wake.set,
-                                       source=source)
+                                       source=source, hide=self.hidden)
         self.book.set_open(opts["requests"])
 
     def changed(self):
@@ -99,6 +99,10 @@ class Jukebox:
         if not on:
             self.set_ran_out(None)
         self.changed()
+
+    def hidden(self, song):
+        """Live versions never; DJ-pool quick mixes only with the quick_mixes option on."""
+        return planner.hidden(song, self.opts["quick_mixes"])
 
     def set_requests(self, on):
         """From HA's Requests switch. Lasts until the app restarts; the option sets the start value."""
@@ -278,7 +282,7 @@ class Jukebox:
     def candidates(self, automix, now):
         """(pool, fresh, queued, exclude, keys): what autopilot and the suggestions may choose from.
         fresh = pool minus what's queued, on a deck, pending, played lately, or another version of those."""
-        pool = [s for s in self.pool() if not planner.is_live(s)]  # no live versions (Tony, 2026-11-29)
+        pool = [s for s in self.pool() if not self.hidden(s)]  # no live versions; quick mixes by option
         pending = [p.song for p in self.book.take()]
         queued = ({s.get("path") for s in automix} | {s["path"] for s in pending}
                   | {d.get("path") for d in self.decks.values() if d.get("loaded")})

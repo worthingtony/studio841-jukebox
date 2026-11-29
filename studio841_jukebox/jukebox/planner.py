@@ -88,6 +88,19 @@ def is_live(song):
                 or LIVE_TAG.search(f"{song.get('remix') or ''} {song.get('album') or ''}"))
 
 
+# DJ-pool short edits, e.g. Pet Shop Boys - Axis, remix "Clean [Quick Mix]", 2:06 (2026-11-29)
+QUICK_MIX = re.compile(r"quick ?mix|quick ?hit|short edit|short mix", re.I)
+
+
+def is_quick_mix(song):
+    return bool(QUICK_MIX.search(f"{song.get('title') or ''} {song.get('remix') or ''}"))
+
+
+def hidden(song, quick_mixes=False):
+    """Versions the jukebox never offers or adds: live ones always, quick mixes unless allowed."""
+    return is_live(song) or (not quick_mixes and is_quick_mix(song))
+
+
 def song_key(song):
     """Artist and title, letters only, without bracketed extras: the same song under two paths
     (the catalogue's and a search's, or two versions) is one song."""

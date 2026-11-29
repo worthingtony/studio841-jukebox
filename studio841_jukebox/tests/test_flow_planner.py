@@ -166,6 +166,14 @@ class Planner(unittest.TestCase):
                          {"title": "Alive", "album": "Alive"}, {"title": "Axis", "remix": "Clean [Quick Mix]"}):
             self.assertFalse(planner.is_live(not_live), not_live)
 
+    def test_quick_mixes(self):
+        axis = {"title": "Axis", "remix": "Clean [Quick Mix]"}
+        self.assertTrue(planner.is_quick_mix(axis))
+        self.assertTrue(planner.hidden(axis))
+        self.assertFalse(planner.hidden(axis, quick_mixes=True))
+        self.assertTrue(planner.hidden({"title": "Heart (Live Version)"}, quick_mixes=True))  # live: always
+        self.assertFalse(planner.is_quick_mix({"title": "Never Ever", "remix": "Brian Power Club Mix [Single]"}))
+
     def test_song_key_is_one_song_across_versions(self):
         a = {"artist": "Prince", "title": "Kiss"}
         self.assertEqual(planner.song_key(a), planner.song_key({"artist": "prince", "title": "Kiss (Remastered)"}))

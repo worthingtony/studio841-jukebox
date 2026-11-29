@@ -99,9 +99,11 @@ class Pick:
 
 
 class RequestBook:
-    def __init__(self, max_per_name=2, max_guest_picks=10, rate=RATE, on_submit=lambda: None, source=None):
+    def __init__(self, max_per_name=2, max_guest_picks=10, rate=RATE, on_submit=lambda: None, source=None,
+                 hide=planner.hidden):
         self.max_per_name, self.max_guest_picks, self.rate = max_per_name, max_guest_picks, rate
         self.on_submit, self.source = on_submit, source  # source: sources.AppleSearch, or None
+        self.hide = hide  # song -> True for versions never offered (live; quick mixes unless allowed)
         self.lock = threading.Lock()
         self.open = False
         self.songs = {}                  # id -> song
@@ -256,12 +258,12 @@ class RequestBook:
             mine.update({song_key(s): i for i, s in self.songs.items()})
             return {"results": [{"id": mine.get(s["path"]) or mine.get(song_key(s)) or s["id"], "artist": s["artist"], "title": s["title"],
                                  "explicit": bool(s.get("explicit")), "queued": self._queued(s)}
-                                for s in found if not planner.is_live(s)]}
+                                for s in found if not self.hide(s)]}
 
     def songs_view(self):
         with self.lock:
             view = [{"id": i, "artist": s.get("artist") or "", "title": s.get("title") or "",
-                     "queued": self._queued(s)} for i, s in self.songs.items() if not planner.is_live(s)]
+                     "queued": self._queued(s)} for i, s in self.songs.items() if not self.hide(s)]
         return sorted(view, key=lambda s: (s["artist"].casefold(), s["title"].casefold()))
 
     def state(self):

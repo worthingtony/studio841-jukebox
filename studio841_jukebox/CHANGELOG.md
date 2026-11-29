@@ -7,6 +7,9 @@
     Tell" is a studio song), or whose remix or album field says live, concert or unplugged.
   - Found by this: `party`'s Generation X song is "Dancing with Myself (Bbc in Concert: Live at
     Paris Theatre, 1 January 1981)".
+- **New option `quick_mixes`, off by default.** DJ-pool short edits ("Quick Mix", "Quick Hit",
+  "Short Edit") are left out like live versions, unless it's on. Autopilot had added Pet Shop
+  Boys' "Axis" (2:06) and "Dreamland" (1:34) as quick mixes (Tony asked for this as an option).
 - **After a start, autopilot waits up to 3 minutes for the artist searches before repeating a
   song**, as long as 2 or more songs are still queued. 0.6.1 repeated Paul Lekakis at once.
 - **The GeniusDJ probe looks one level into "Ideas" and "Online Music".** The root listing (0.6.1)

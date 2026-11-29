@@ -39,6 +39,7 @@ options:
   runway: 6
   history_hours: 3
   autopilot_artists: true
+  quick_mixes: false
   requests: false
   request_port: 8842
   request_networks: "172.16.0.0/24"
@@ -65,6 +66,9 @@ schema:
   # On: autopilot also picks other songs by the catalogue's artists and by guests' artists, found
   # with VirtualDJ's own search (no karaoke, tribute or live versions). Off: the catalogue only.
   autopilot_artists: bool
+  # DJ-pool short edits ("Quick Mix", "Quick Hit", "Short Edit", often under 2 minutes). Off:
+  # autopilot, suggestions, the party list and search leave them out. Live versions are always out.
+  quick_mixes: bool
   # Guest picks: the request page's start value (HA's Requests switch changes it until restart),
   # its port on the Pi, and the networks it answers (comma-separated; anyone else gets 403).
   requests: bool

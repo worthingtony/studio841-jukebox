@@ -411,6 +411,19 @@ class NoLiveVersions(unittest.TestCase):
         self.assertEqual([x["title"] for x in jb.book.songs_view()], ["p1"])
 
 
+class QuickMixOption(unittest.TestCase):
+    AXIS = {"path": "axis", "artist": "Pet Shop Boys", "title": "Axis", "remix": "Clean [Quick Mix]"}
+
+    def test_off_by_default_on_by_option(self):
+        for allowed, want in ((False, []), (True, ["axis"])):
+            vdj = ListVdj([s("now")])
+            jb = jukebox(vdj, [self.AXIS], autopilot=True, runway=1, history_hours=0, quick_mixes=allowed)
+            with mock.patch.object(main.log, "warning"), mock.patch.object(main.log, "info"):
+                jb.top_up(vdj.automix(), time.time())
+            self.assertEqual([p for p, _ in vdj.adds], want)
+            self.assertEqual(len(jb.book.songs_view()), len(want))
+
+
 class StartupGrace(unittest.TestCase):
     """After a restart the artist searches take a few minutes; 0.6.1 added a repeat at once
     (Paul Lekakis, 16:43:18) while 2+ songs were still queued. Now it waits for them."""
