@@ -110,6 +110,8 @@ class RequestBook:
         self.pending = []                # Picks not yet in Automix, oldest first
         self.picked = {}                 # path -> (name key, name shown), for picks in Automix
         self.accepted = collections.deque()
+        self.suggested = collections.OrderedDict()  # id -> song: "Goes well with what's playing"
+        self.known = collections.OrderedDict()      # id -> song: every recent suggestion, so a tap on an old card still works
 
     # --- from the service loop and HA ---
     def set_open(self, on):
@@ -132,6 +134,18 @@ class RequestBook:
                 self.pending = []
         for pick in gone:
             self._finish(pick, {"ok": False, "error": "off"})
+
+    def set_suggestions(self, songs):
+        with self.lock:
+            self.suggested = collections.OrderedDict((song_id(s["path"]), s) for s in songs if s.get("path"))
+            self.known.update(self.suggested)
+            while len(self.known) > 300:
+                self.known.popitem(last=False)
+
+    def suggestions_view(self):
+        with self.lock:
+            return [{"id": i, "artist": s.get("artist") or "", "title": s.get("title") or "",
+                     "queued": self._queued(s)} for i, s in self.suggested.items()]
 
     def take(self):
         """Pending picks, oldest first. They stay pending until placed() or failed()."""
@@ -216,6 +230,8 @@ class RequestBook:
             return None
         if sid in self.songs:
             return self.songs[sid]
+        if sid in self.known:
+            return self.known[sid]
         if self.source and sid.startswith("ap:"):
             return self.source.get(sid)
         return None

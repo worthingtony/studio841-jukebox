@@ -93,6 +93,8 @@ def make_handler(book, networks, wait=PICK_WAIT):
                 self.send(200, book.state())
             elif path == "/api/songs":
                 self.send(200, book.songs_view())
+            elif path == "/api/suggested":
+                self.send(200, book.suggestions_view())
             elif path == "/api/search":
                 q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("q", [""])[0]
                 self.send(200, book.search(q[:200]))
@@ -184,6 +186,8 @@ PAGE = """<!doctype html>
       <input id="q" class="search" type="search" placeholder="Search artists and songs"
              autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Search artists and songs">
     </header>
+    <h2 id="sugg-h" class="list-h" hidden>Goes well with what's playing</h2>
+    <ul id="sugg" class="strips" aria-label="Suggested songs"></ul>
     <h2 id="list-h" class="list-h" hidden>From the party list</h2>
     <p id="none" class="none" hidden>No songs match that. Try an artist's name.</p>
     <ul id="songs" class="strips" aria-label="Songs"></ul>
@@ -235,6 +239,7 @@ SCRIPT = r"""'use strict';
 const $ = id => document.getElementById(id);
 let songs = [], picking = null, closeTimer = null, idleTimer = null;
 let found = [], openSearch = false, searching = false, busy = false, lastQ = '', searchTimer = null;
+let suggested = [];
 const CLOSED = {closed: 'Requests are closed right now.', off: 'The jukebox is off right now.'};
 const ORD = ['', 'next', 'second', 'third', 'fourth', 'fifth'];
 
@@ -270,9 +275,13 @@ function renderSongs() {
   const wide = openSearch && raw.length >= 2;
   const ids = new Set(shown.map(s => s.id));
   const more = wide ? found.filter(s => !ids.has(s.id)) : [];
+  const sugg = q ? [] : suggested.filter(s => !ids.has(s.id));
+  $('sugg').replaceChildren(...sugg.map(s => strip(s)));
+  $('sugg-h').hidden = sugg.length === 0;
   $('songs').replaceChildren(...shown.map(s => strip(s)));
   $('more').replaceChildren(...more.map(s => strip(s)));
-  $('list-h').hidden = !wide || shown.length === 0;
+  $('list-h').textContent = wide ? 'From the party list' : 'The party list';
+  $('list-h').hidden = wide ? shown.length === 0 : sugg.length === 0;
   $('more-h').hidden = !wide;
   const note = searching ? 'Searching' : busy ? 'Search is busy. Try again in a moment.'
              : wide && more.length === 0 ? 'Nothing else found. Try fewer words.' : '';
@@ -302,7 +311,7 @@ async function runSearch(q) {
 function renderState(st) {
   if (st.search !== openSearch) {
     openSearch = !!st.search;
-    $('hint').textContent = openSearch ? 'Search for any song, or tap one from the party list.' : 'Tap a song to add it to the queue.';
+    $('hint').textContent = openSearch ? 'Search for any song, or tap one below.' : 'Tap a song to add it to the queue.';
     $('q').placeholder = openSearch ? 'Search any artist or song' : 'Search artists and songs';
     onInput();
   }
@@ -333,7 +342,9 @@ async function poll() {
   try { renderState(await get('api/state')); } catch (e) { /* the next poll tries again */ }
 }
 async function loadSongs() {
-  try { songs = await get('api/songs'); renderSongs(); } catch (e) { }
+  try { songs = await get('api/songs'); } catch (e) { }
+  try { suggested = await get('api/suggested'); } catch (e) { }
+  renderSongs();
 }
 
 function open(s) {
@@ -416,7 +427,7 @@ loadSongs();
 poll();
 idle();
 setInterval(poll, 4000);
-setInterval(loadSongs, 30000);
+setInterval(loadSongs, 20000);
 """
 
 STYLE = """:root {

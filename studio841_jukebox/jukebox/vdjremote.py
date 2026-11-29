@@ -93,6 +93,12 @@ def xml_files(xml):
             for m in re.findall(r"<file (.*?)/?>", xml)]
 
 
+def xml_children(xml):
+    """Subfolders in a listing: <child name="Local Music" path="localmusic:" .../> (the root, 2026-10-25)."""
+    return [{k: html.unescape(v) for k, v in re.findall(r'(\w+)="([^"]*)"', m)}
+            for m in re.findall(r"<child (.*?)/?>", xml)]
+
+
 def songs(files):
     """Drop source headers such as separator://AppleMusic that searches interleave."""
     return [f for f in files if not f.get("path", "").startswith("separator://")]
@@ -306,6 +312,11 @@ class VdjRemote:
 
     def automix(self):
         return self.folder(AUTOMIX, settle=0.3)
+
+    def children(self, path, timeout=3):
+        """A folder's subfolders as [{name, path, ...}]; '' is VirtualDJ's root."""
+        self.folder(path, timeout=timeout, settle=0.3)
+        return xml_children(self.folders[path][1])
 
     def add_to_automix(self, song, position, timeout=5):
         """Drop `song` (a dict from folder()) into the Automix list at `position`, then read back.

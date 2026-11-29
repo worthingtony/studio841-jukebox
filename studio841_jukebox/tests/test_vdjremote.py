@@ -63,5 +63,13 @@ class Codec(unittest.TestCase):
         self.assertIn('<filedelete path="netsearch://ap6765480964" position="6" />', body[6:].decode())
 
 
+class Children(unittest.TestCase):
+    def test_root_listing(self):
+        xml = ('<folderchildren path="" total="2"><child name="Local Music" path="localmusic:" />'
+               '<child name="GeniusDJ" path="geniusdj:" hassubfolders="no"/></folderchildren>')
+        self.assertEqual([(c["name"], c["path"]) for c in v.xml_children(xml)],
+                         [("Local Music", "localmusic:"), ("GeniusDJ", "geniusdj:")])
+
+
 if __name__ == "__main__":
     unittest.main()

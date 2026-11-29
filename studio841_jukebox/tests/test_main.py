@@ -393,6 +393,73 @@ class WiderAutopilot(unittest.TestCase):
         self.assertEqual(len(vdj.searches), 1)
 
 
+class Suggested(unittest.TestCase):
+    """The request page's "Goes well with what's playing": wider songs, not the catalogue, best
+    flow from the song playing first, at most 2 per artist."""
+
+    def test_ranked_by_flow_from_the_song_playing(self):
+        now = time.time()
+        playing = s("now", "Cameo", bpm=str(60 / 128), key="4")
+        cat = [s("c1", "Cameo")]
+        wider = [s("w_far", "A", bpm=str(60 / 95), key="13"), s("w_near", "B", bpm=str(60 / 127), key="11"),
+                 s("w_b2", "B", bpm=str(60 / 128), key="4"), s("w_b3", "B", bpm=str(60 / 100), key="13"),
+                 s("c1", "Cameo"), s("w_queued", "C")]
+        vdj = ListVdj([playing, s("w_queued", "C")])
+        jb = jukebox(vdj, cat)
+        jb.wider["x"] = (now, wider)
+        jb.suggest(vdj.automix(), now)
+        got = [x["path"] for x in jb.book.suggested.values()]
+        self.assertEqual(got[:2], ["w_b2", "w_near"])      # best fit first; B at most twice
+        self.assertNotIn("w_b3", got)
+        self.assertNotIn("c1", got)                       # the catalogue is listed on its own
+        self.assertNotIn("w_queued", got)
+        self.assertIn("w_far", got)
+
+    def test_refreshes_when_the_song_changes_not_every_tick(self):
+        now = time.time()
+        jb = jukebox(ListVdj([]), [])
+        jb.wider["x"] = (now, [s("w1", "A")])
+        jb.suggest([s("now")], now)
+        jb.wider["x"] = (now, [s("w2", "B")])
+        jb.suggest([s("now")], now + 10)
+        self.assertEqual(list(x["path"] for x in jb.book.suggested.values()), ["w1"])
+        jb.suggest([s("next")], now + 20)
+        self.assertEqual(list(x["path"] for x in jb.book.suggested.values()), ["w2"])
+
+
+class FolderProbe(unittest.TestCase):
+    """Read-only: where is GeniusDJ in VirtualDJ's folders? Logged once per run."""
+
+    def test_lists_the_root_and_any_genius_folder(self):
+        class Vdj(ListVdj):
+            def children(self, path, timeout=3):
+                self.searches.append("children:" + path)
+                return {"": [{"name": "Local Music", "path": "localmusic:"}, {"name": "GeniusDJ", "path": "geniusdj:"}],
+                        "geniusdj:": []}[path]
+
+            def folder(self, path, **kw):
+                self.searches.append(path)
+                return [{"path": "x", "artist": "A", "title": "T"}]
+        vdj = Vdj([])
+        jb = jukebox(vdj, [])
+        with mock.patch.object(main.log, "info") as info:
+            jb.probe_folders()
+            jb.probe_folders()  # once per run
+        self.assertEqual(vdj.searches, ["children:", "children:geniusdj:", "geniusdj:"])
+        self.assertEqual(jb.status["folders"]["root"], [["Local Music", "localmusic:"], ["GeniusDJ", "geniusdj:"]])
+        self.assertEqual(jb.status["folders"]["genius"], {"path": "geniusdj:", "songs": 1, "subfolders": 0})
+        self.assertTrue(info.called)
+
+    def test_a_failed_probe_does_not_stop_the_tick(self):
+        class Vdj(ListVdj):
+            def children(self, path, timeout=3):
+                raise TimeoutError("no listing for ''")
+        jb = jukebox(Vdj([]), [])
+        with mock.patch.object(main.log, "info"):
+            jb.probe_folders()
+        self.assertIn("error", jb.status["folders"])
+
+
 class RanOutWhileFull(unittest.TestCase):
     def test_says_so_before_the_runway_needs_a_song(self):
         # 0.3.x set it only when adding, so after a restart it read off until the next top-up

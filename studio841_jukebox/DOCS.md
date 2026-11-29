@@ -13,7 +13,11 @@ Drives VirtualDJ's Automix from Home Assistant by posing as a **VirtualDJ Remote
   that flow from the last one. It only ever adds; it never removes or reorders.
 - **autopilot_artists** - on by default. Autopilot also picks other songs by the catalogue's
   artists and by guests' artists, found with VirtualDJ's own search: no karaoke, tribute or live
-  versions. Off: the catalogue only.
+  versions. The same songs fill the request page's "Goes well with what's playing". Off: the
+  catalogue only.
+  - **In VirtualDJ, turn off "only search online catalogs when there are no local results"**
+    (Settings → Options), and limit online search to catalogs you subscribe to. Otherwise a
+    search for an artist in your catalogue finds only your own copy.
 - **history_hours** - autopilot doesn't repeat a song within this many hours. If every song
   has played in that time, it repeats the one played longest ago rather than let the music
   stop, and *Ran out of songs* turns on in HA. A small catalogue runs out fast: at about 15
