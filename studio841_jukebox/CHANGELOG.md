@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.6.0 - 2026-11-29
+- **Suggestions on the request page:** "Goes well with what's playing", above the party list.
+  - Why: with a small catalogue, autopilot queues almost all of it, so only one party song was
+    left to tap (2026-11-29).
+  - What it lists: 12 songs from autopilot's wider pool (other songs by the party list's artists
+    and guests' artists), the best fit with the song playing first, at most 2 per artist.
+  - It's worked out again when the song changes, and a tap on a card from a moment ago still
+    works.
+- **Read-only GeniusDJ probe:** once per run, the app lists VirtualDJ's root folders through the
+  Remote, and how many songs a GeniusDJ folder holds, in the log and on the status page. It's the
+  first step toward GeniusDJ suggestions.
+- Wider searches now also run when requests are on and autopilot is off, so suggestions have
+  songs.
+- 0.5.0's wider searches found 1 song per artist until VirtualDJ's "only search online when there
+  are no local results" option was turned off (2026-11-29). After that: 40 for Pet Shop Boys and
+  31 for Stacey Q. DOCS.md says so.
+
 ## 0.5.0 - 2026-11-29
 - **Autopilot picks beyond the catalogue** (Tony: "let autopilot pick"). It also chooses from
   other songs by the catalogue's artists, and by the artists guests have picked, found with

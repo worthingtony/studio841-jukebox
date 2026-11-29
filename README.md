@@ -22,7 +22,8 @@ decisions and the protocol evidence live in
 | 0.4.1 | Follows where Automix really is in its list (the song on the audible deck), not the top row |
 | 0.4.2 | Log wording |
 | 0.5.0 | **Autopilot picks beyond the catalogue:** more songs by its artists and guests' artists, by flow; requests play sooner (flow moves a pick 1 slot at most) |
-| next | TV page, phones on the guest Wi-Fi (homelab#98), GeniusDJ for autopilot |
+| 0.6.0 | Request page suggests songs that go well with what's playing; read-only probe for VirtualDJ's GeniusDJ folder |
+| next | TV page, phones on the guest Wi-Fi (homelab#98), GeniusDJ for autopilot and suggestions |
 
 ## Install
 Settings → Apps → App store → ⋮ → Repositories → add `https://github.com/worthingtony/studio841-jukebox`,

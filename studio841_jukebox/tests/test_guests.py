@@ -221,6 +221,26 @@ class OpenSearch(unittest.TestCase):
         self.assertEqual(book().search("whitney"), {"results": [], "off": True})
 
 
+class Suggestions(unittest.TestCase):
+    WIDER = [song("netsearch://ap10", "Pet Shop Boys", "West End Girls"), song("netsearch://ap11", "Stacey Q", "We Connect")]
+
+    def test_view_in_order_with_ids_not_paths(self):
+        b = book()
+        b.set_suggestions(self.WIDER)
+        view = b.suggestions_view()
+        self.assertEqual([v["title"] for v in view], ["West End Girls", "We Connect"])
+        self.assertEqual(set(view[0]), {"id", "artist", "title", "queued"})
+        self.assertNotIn("netsearch", str(view))
+
+    def test_a_suggestion_can_be_picked_even_after_the_list_moved_on(self):
+        b = book()
+        b.set_suggestions(self.WIDER)
+        b.set_suggestions([])  # the song playing changed
+        pick, err = b.submit(sid("netsearch://ap10"), "Ann")
+        self.assertIsNone(err)
+        self.assertEqual(pick.song["title"], "West End Girls")
+
+
 class Views(unittest.TestCase):
     def test_songs_view_sorted_with_ids_not_paths(self):
         view = book().songs_view()

@@ -130,6 +130,13 @@ class Page(unittest.TestCase):
         self.assertNotIn(b"netsearch", body)
         self.assertTrue(json.loads(self.request("GET", "/api/state")[1])["search"])
 
+    def test_suggested(self):
+        self.serve()
+        self.book.set_suggestions([{"path": "netsearch://ap10", "artist": "Pet Shop Boys", "title": "West End Girls"}])
+        r, body = self.request("GET", "/api/suggested")
+        self.assertEqual((r.status, [s["title"] for s in json.loads(body)]), (200, ["West End Girls"]))
+        self.assertNotIn(b"netsearch", body)
+
     def test_a_rebound_name_is_refused(self):
         self.serve()
         r, _ = self.request("GET", "/api/state", headers={"Host": "attacker.example.com"})
