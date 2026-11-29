@@ -19,6 +19,9 @@ decisions and the protocol evidence live in
 | 0.3.0 | **Guest requests, kiosk first:** a request page on its own port (round-robin by name, flow-aware slots, per-name and total caps), a Requests switch in HA; autopilot repeats the oldest song rather than go silent, and a Ran out of songs sensor says so |
 | 0.3.1 | The request page doesn't say "Playing now" while Automix is off |
 | 0.4.0 | **Open search:** guests can search any song in Apple's catalogue (VirtualDJ streams Apple Music by Apple's own ids); Ran out of songs stays right across restarts |
+| 0.4.1 | Follows where Automix really is in its list (the song on the audible deck), not the top row |
+| 0.4.2 | Log wording |
+| 0.5.0 | **Autopilot picks beyond the catalogue:** more songs by its artists and guests' artists, by flow; requests play sooner (flow moves a pick 1 slot at most) |
 | next | TV page, phones on the guest Wi-Fi (homelab#98), GeniusDJ for autopilot |
 
 ## Install

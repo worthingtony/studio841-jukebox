@@ -341,6 +341,58 @@ class PlayingSongLeftTheList(unittest.TestCase):
         self.assertEqual(jb.status["ran_out"], "empty")
 
 
+class WiderAutopilot(unittest.TestCase):
+    """Tony, 2026-11-29: "let autopilot pick" - beyond the catalogue, other songs by its artists
+    and by guests' artists, from VirtualDJ's own search (which carries tempo and key)."""
+    WEST_END = {"path": "netsearch://ap10", "artist": "Pet Shop Boys", "title": "West End Girls", "bpm": "0.5", "key": "13"}
+    KARAOKE = {"path": "netsearch://ap11", "artist": "Karaoke Band", "title": "West End Girls (Karaoke Version)"}
+
+    def jb(self, catalogue, found, **opts):
+        vdj = ListVdj([s("now")], found=found)
+        jb = jukebox(vdj, catalogue, autopilot=True, **opts)
+        return jb, vdj
+
+    def test_searches_one_artist_at_a_time_and_keeps_the_good_ones(self):
+        jb, vdj = self.jb([s("psb1", "Pet Shop Boys"), s("ds1", "Donna Summer")], [self.WEST_END, self.KARAOKE])
+        with mock.patch.object(main.log, "info"):
+            jb.refresh_wider(1000)
+            jb.refresh_wider(1001)                       # too soon for the next search
+            self.assertEqual(len(vdj.searches), 1)
+            jb.refresh_wider(1000 + main.WIDER_EVERY)
+        self.assertEqual(sorted(vdj.searches), ["search://Donna Summer", "search://Pet Shop Boys"])
+        self.assertIn("netsearch://ap10", {x["path"] for x in jb.pool()})
+        self.assertNotIn("netsearch://ap11", {x["path"] for x in jb.pool()})
+
+    def test_guest_artists_are_searched_too(self):
+        jb, vdj = self.jb([], [])
+        jb.guest_artists["michaeljackson"] = "Michael Jackson"
+        with mock.patch.object(main.log, "info"):
+            jb.refresh_wider(1000)
+        self.assertEqual(vdj.searches, ["search://Michael Jackson"])
+
+    def test_picks_a_wider_song_instead_of_repeating(self):
+        now = time.time()
+        cat = [s("psb1", "Pet Shop Boys", lastplay=str(now - 60))]      # the catalogue is used up
+        jb, vdj = self.jb(cat, [], runway=1)
+        jb.wider["petshopboys"] = (now, [self.WEST_END])
+        with mock.patch.object(main.log, "info"), mock.patch.object(main.log, "warning"):
+            jb.top_up(vdj.automix(), now)
+        self.assertEqual(vdj.adds, [("netsearch://ap10", 1)])
+        self.assertIsNone(jb.status["ran_out"])
+
+    def test_off_means_the_catalogue_only(self):
+        jb, vdj = self.jb([s("psb1", "Pet Shop Boys")], [self.WEST_END], autopilot_artists=False)
+        jb.refresh_wider(1000)
+        self.assertEqual(vdj.searches, [])
+
+    def test_a_failed_search_is_tried_again_later_not_every_tick(self):
+        jb, vdj = self.jb([s("psb1", "Pet Shop Boys")], TimeoutError("no listing"))
+        with mock.patch.object(main.log, "info"):
+            jb.refresh_wider(1000)
+            jb.refresh_wider(1000 + main.WIDER_EVERY)
+        self.assertEqual(len(vdj.searches), 1)
+
+
 class RanOutWhileFull(unittest.TestCase):
     def test_says_so_before_the_runway_needs_a_song(self):
         # 0.3.x set it only when adding, so after a restart it read off until the next top-up

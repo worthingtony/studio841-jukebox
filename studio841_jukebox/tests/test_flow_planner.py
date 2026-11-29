@@ -131,6 +131,40 @@ class Planner(unittest.TestCase):
         self.assertEqual(([s["path"] for s in ahead], offset, skipped), (["lisa", "kim", "stacey"], -1, 0))
         self.assertEqual(ahead[0]["title"], "All Around the World")
 
+    def test_requests_soon_flow_moves_a_pick_one_slot_at_most(self):
+        # Tony, 2026-11-29: "put requests somewhere soon"
+        self.assertEqual(planner.MAX_SHIFT, 1)
+
+    def test_main_artist(self):
+        self.assertEqual(planner.main_artist("Whitney Houston & David Solomon"), "Whitney Houston")
+        self.assertEqual(planner.main_artist("Calum Scott feat. Whitney Houston"), "Calum Scott")
+        self.assertEqual(planner.main_artist("Earth, Wind & Fire"), "Earth, Wind & Fire")  # a band, not a list
+        self.assertEqual(planner.main_artist(None), "")
+
+    def test_wider_songs_are_by_the_artist_and_not_karaoke(self):
+        ok = lambda artist, title, who="Pet Shop Boys": planner.wider_ok({"path": "netsearch://ap1", "artist": artist, "title": title}, who)
+        self.assertTrue(ok("Pet Shop Boys", "West End Girls"))
+        self.assertTrue(ok("Pet Shop Boys & Dusty Springfield", "What Have I Done to Deserve This?"))
+        self.assertTrue(ok("Madonna", "Live to Tell", "Madonna"))                 # "Live" in a title is fine
+        self.assertFalse(ok("Pet Shop Boys", "West End Girls (Live at Wembley)"))
+        self.assertFalse(ok("Karaoke Hits Band", "West End Girls (Karaoke Version)"))
+        self.assertFalse(ok("Pet Shop Boys", "West End Girls - Instrumental"))
+        self.assertFalse(ok("The Party Band", "West End Girls (Made Famous by Pet Shop Boys)"))
+        self.assertFalse(ok("Prince Royce", "Darte un Beso", "Prince"))           # another artist
+        self.assertFalse(planner.wider_ok({"artist": "Pet Shop Boys", "title": "x"}, "Pet Shop Boys"))  # no path
+
+    def test_song_key_is_one_song_across_versions(self):
+        a = {"artist": "Prince", "title": "Kiss"}
+        self.assertEqual(planner.song_key(a), planner.song_key({"artist": "prince", "title": "Kiss (Remastered)"}))
+
+    def test_fallback_skips_another_version_and_favours_the_catalogue(self):
+        last = song("x", 128, 4)
+        cat = [dict(song("c1", 128, 4), artist="A", title="One"), dict(song("w1", 128, 4), artist="B", title="Two")]
+        fb = planner.next_fallback(last, cat, set(), top=1, favour={"c1"})
+        self.assertEqual(fb["path"], "c1")   # equal flow: the curated song wins
+        fb = planner.next_fallback(last, cat, set(), top=1, exclude_keys={planner.song_key(cat[0])})
+        self.assertEqual(fb["path"], "w1")   # c1's song is queued under another path
+
     def test_first_free_slot_skips_a_song_already_loaded(self):
         automix = [song("now"), song("next"), song("after")]
         decks = {"1": {"loaded": True, "path": "now"}, "2": {"loaded": True, "path": "next"}}
