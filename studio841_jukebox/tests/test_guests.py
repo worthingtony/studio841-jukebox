@@ -92,6 +92,7 @@ class Submit(unittest.TestCase):
         self.assertEqual(b.state()["reason"], "off")
         b.update([song("now")], {}, connected=True, automix_on=False)  # Tony is DJing by hand
         self.assertEqual(b.submit(sid("p1"), "Ann")[1], "off")
+        self.assertIsNone(b.state()["now"])  # the top of a stopped list isn't playing (2026-11-29)
 
     def test_per_name_limit_counts_pending_and_queued_not_playing(self):
         b = book()

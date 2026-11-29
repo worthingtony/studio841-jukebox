@@ -219,12 +219,14 @@ class RequestBook:
             reason = self._closed()
             automix, picked = list(self.automix), dict(self.picked)
             pos = now_position(automix, self.decks)
-            pending, connected = len(self.pending), self.connected
+            pending, connected, playing = len(self.pending), self.connected, bool(self.automix_on)
 
         def entry(s):
             return {"artist": s.get("artist") or "", "title": s.get("title") or "",
                     "name": picked.get(s.get("path"), (None, None))[1]}
-        now = entry(automix[0]) if automix and connected else None
+        # The top of the list is only playing while Automix runs: with it off, the page showed
+        # "Playing now: Kim Wilde" in silence (2026-11-29)
+        now = entry(automix[0]) if automix and connected and playing else None
         queue = [dict(entry(s), wait=wait_seconds(automix, i, pos))
                  for i, s in enumerate(automix[:QUEUE_SHOWN + 1]) if i > 0] if connected else []
         return {"open": reason is None, "reason": reason, "now": now, "queue": queue, "pending": pending,
