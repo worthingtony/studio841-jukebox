@@ -313,10 +313,19 @@ class VdjRemote:
     def automix(self):
         return self.folder(AUTOMIX, settle=0.3)
 
-    def children(self, path, timeout=3):
-        """A folder's subfolders as [{name, path, ...}]; '' is VirtualDJ's root."""
-        self.folder(path, timeout=timeout, settle=0.3)
-        return xml_children(self.folders[path][1])
+    def children(self, path, flag=0, timeout=3):
+        """A folder's subfolders as [{name, path, ...}]; '' is VirtualDJ's root. Returns
+        (children, the reply's opening tag). The request's uint16 `flag` that asks for subfolders
+        rather than songs isn't recorded: with 1 (what folder() sends) the root came back with no
+        children (2026-11-29), while the real Remote got <folderchildren path="" total="7">."""
+        asked = time.time()
+        self._send(T_FOLDER_REQ, struct.pack("<H", flag) + path.encode())
+        if not self._wait(lambda: self.folders.get(path, (0,))[0] >= asked, timeout):
+            raise TimeoutError(f"no listing for {path!r} with flag {flag}")
+        time.sleep(0.3)
+        xml = self.folders[path][1]
+        m = re.search(r"<folder\w+ [^>]*>", xml)
+        return xml_children(xml), (m.group(0)[:200] if m else xml[:120])
 
     def add_to_automix(self, song, position, timeout=5):
         """Drop `song` (a dict from folder()) into the Automix list at `position`, then read back.
