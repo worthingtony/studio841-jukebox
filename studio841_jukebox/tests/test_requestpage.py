@@ -111,6 +111,25 @@ class Page(unittest.TestCase):
         self.assertEqual(r.status, 403)
         self.assertEqual(self.book.take(), [])
 
+    def test_search_answers_without_paths(self):
+        self.serve()
+        r, body = self.request("GET", "/api/search?q=whitney")
+        self.assertEqual(json.loads(body), {"results": [], "off": True})  # no source in this book
+
+        class Source:
+            def search(s, q):
+                return [{"id": "ap:1", "path": "netsearch://ap1", "artist": "Whitney Houston", "title": q, "explicit": True}]
+
+            def get(s, sid):
+                return None
+        self.book.source = Source()
+        r, body = self.request("GET", "/api/search?q=" + "w%20" * 100)
+        res = json.loads(body)["results"]
+        self.assertEqual((r.status, res[0]["id"], res[0]["explicit"]), (200, "ap:1", True))
+        self.assertLessEqual(len(res[0]["title"]), 200)
+        self.assertNotIn(b"netsearch", body)
+        self.assertTrue(json.loads(self.request("GET", "/api/state")[1])["search"])
+
     def test_a_rebound_name_is_refused(self):
         self.serve()
         r, _ = self.request("GET", "/api/state", headers={"Host": "attacker.example.com"})

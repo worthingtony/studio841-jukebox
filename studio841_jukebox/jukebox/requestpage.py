@@ -18,7 +18,7 @@ log = logging.getLogger(__name__)
 
 MAX_BODY = 1024
 MAX_CONNECTIONS = 32  # open at once; more are closed straight away (review, 2026-11-29)
-PICK_WAIT = 12  # seconds a POST waits for the service loop to place the pick
+PICK_WAIT = 20  # seconds a POST waits for the loop to place the pick (a search pick asks VirtualDJ's search first)
 STATUS_FOR = {"name": 400, "song": 400, "busy": 429}  # everything else refused: 409
 HEADERS = {
     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
@@ -93,6 +93,9 @@ def make_handler(book, networks, wait=PICK_WAIT):
                 self.send(200, book.state())
             elif path == "/api/songs":
                 self.send(200, book.songs_view())
+            elif path == "/api/search":
+                q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("q", [""])[0]
+                self.send(200, book.search(q[:200]))
             else:
                 self.refuse(404)
 
@@ -177,12 +180,16 @@ PAGE = """<!doctype html>
   <main class="picker">
     <header class="head">
       <h1 class="mark">Studio 841 Jukebox</h1>
-      <p class="hint">Tap a song to add it to the queue.</p>
+      <p id="hint" class="hint">Tap a song to add it to the queue.</p>
       <input id="q" class="search" type="search" placeholder="Search artists and songs"
              autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Search artists and songs">
     </header>
+    <h2 id="list-h" class="list-h" hidden>From the party list</h2>
     <p id="none" class="none" hidden>No songs match that. Try an artist's name.</p>
     <ul id="songs" class="strips" aria-label="Songs"></ul>
+    <h2 id="more-h" class="list-h" hidden>From Apple Music</h2>
+    <p id="more-note" class="quiet" hidden></p>
+    <ul id="more" class="strips" aria-label="More songs"></ul>
   </main>
   <aside class="rail" aria-label="What's playing">
     <h2 class="rail-h">Playing now</h2>
@@ -227,6 +234,7 @@ PAGE = """<!doctype html>
 SCRIPT = r"""'use strict';
 const $ = id => document.getElementById(id);
 let songs = [], picking = null, closeTimer = null, idleTimer = null;
+let found = [], openSearch = false, searching = false, busy = false, lastQ = '', searchTimer = null;
 const CLOSED = {closed: 'Requests are closed right now.', off: 'The jukebox is off right now.'};
 const ORD = ['', 'next', 'second', 'third', 'fourth', 'fifth'];
 
@@ -249,6 +257,7 @@ function strip(s, cls) {
   const b = el('button', 'strip' + (cls ? ' ' + cls : ''));
   b.type = 'button';
   b.append(el('span', 'title', s.title), el('span', 'artist', s.artist));
+  if (s.explicit) b.append(el('span', 'tag quiet-tag', 'Explicit'));
   if (s.queued) { b.disabled = true; b.append(el('span', 'tag', 'In the queue')); }
   else b.addEventListener('click', () => open(s));
   li.append(b);
@@ -256,13 +265,47 @@ function strip(s, cls) {
 }
 
 function renderSongs() {
-  const q = fold($('q').value.trim());
+  const raw = $('q').value.trim(), q = fold(raw);
   const shown = songs.filter(s => !q || fold(s.artist + ' ' + s.title).includes(q));
+  const wide = openSearch && raw.length >= 2;
+  const ids = new Set(shown.map(s => s.id));
+  const more = wide ? found.filter(s => !ids.has(s.id)) : [];
   $('songs').replaceChildren(...shown.map(s => strip(s)));
-  $('none').hidden = shown.length > 0 || songs.length === 0;
+  $('more').replaceChildren(...more.map(s => strip(s)));
+  $('list-h').hidden = !wide || shown.length === 0;
+  $('more-h').hidden = !wide;
+  const note = searching ? 'Searching' : busy ? 'Search is busy. Try again in a moment.'
+             : wide && more.length === 0 ? 'Nothing else found. Try fewer words.' : '';
+  $('more-note').textContent = note;
+  $('more-note').hidden = !wide || !note;
+  $('none').hidden = wide || shown.length > 0 || songs.length === 0;
+}
+function onInput() {
+  clearTimeout(searchTimer);
+  const q = $('q').value.trim();
+  if (!openSearch || q.length < 2) { found = []; searching = busy = false; renderSongs(); return; }
+  searching = true;
+  renderSongs();
+  searchTimer = setTimeout(() => runSearch(q), 450);
+}
+async function runSearch(q) {
+  lastQ = q;
+  let r;
+  try { r = await get('api/search?q=' + encodeURIComponent(q)); } catch (e) { r = {results: [], busy: true}; }
+  if (q !== lastQ) return;  // a newer search is on its way
+  found = r.results || [];
+  busy = !!r.busy;
+  searching = false;
+  renderSongs();
 }
 
 function renderState(st) {
+  if (st.search !== openSearch) {
+    openSearch = !!st.search;
+    $('hint').textContent = openSearch ? 'Search for any song, or tap one from the party list.' : 'Tap a song to add it to the queue.';
+    $('q').placeholder = openSearch ? 'Search any artist or song' : 'Search artists and songs';
+    onInput();
+  }
   const shut = !st.open;
   $('closed').hidden = !shut;
   if (shut) {
@@ -348,12 +391,13 @@ $('ask').addEventListener('submit', async e => {
     $('add').textContent = 'Add to the queue';
   }
   loadSongs();
+  onInput();  // refresh "In the queue" on search results (the server caches the search)
   poll();
 });
 $('cancel').addEventListener('click', close);
 $('ok').addEventListener('click', close);
 $('sheet').addEventListener('click', e => { if (e.target === $('sheet') && $('done').hidden) close(); });
-$('q').addEventListener('input', renderSongs);
+$('q').addEventListener('input', onInput);
 $('q').addEventListener('keydown', e => { if (e.key === 'Enter') $('q').blur(); });
 
 // Left alone for 90 s, the kiosk tidies up for the next guest
@@ -362,7 +406,7 @@ function idle() {
   idleTimer = setTimeout(() => {
     close();
     $('q').value = '';
-    renderSongs();
+    onInput();
     window.scrollTo(0, 0);
   }, 90000);
 }
@@ -416,11 +460,14 @@ button, input { font: inherit; color: inherit; }
          padding: 12px 16px; border: 0; border-radius: 4px; background: var(--strip); cursor: pointer;
          box-shadow: inset 0 0 0 1px var(--line); }
 .strip:active { background: var(--line); }
-.strip .title { font: 700 22px/1.15 var(--cond); }
+.strip .title { font: 700 22px/1.15 var(--cond); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .strip .artist { color: var(--muted); margin-top: 7px; padding-top: 6px; border-top: 2px solid rgba(255, 179, 64, .45); }
 .strip:disabled { cursor: default; opacity: .55; }
 .strip .tag { margin-top: 6px; font-size: 14px; color: var(--amber); }
 .none { color: var(--muted); font-size: 19px; }
+.list-h { font: 600 15px/1.2 var(--body); color: var(--muted); margin: 22px 0 10px; }
+#songs + .list-h, .head + .list-h { margin-top: 6px; }
+.strip .quiet-tag { color: var(--muted); }
 
 .rail-h { font: 600 15px/1.2 var(--body); color: var(--muted); margin: 0 0 10px; }
 .rail-h + * { margin-bottom: 28px; }

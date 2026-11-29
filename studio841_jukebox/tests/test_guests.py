@@ -169,6 +169,58 @@ class Placed(unittest.TestCase):
         self.assertEqual(b.take(), [])
 
 
+class FakeSource:
+    name = "Apple Music"
+
+    def __init__(self, songs, busy=False):
+        self.found, self.busy, self.queries = {s["id"]: s for s in songs}, busy, []
+
+    def search(self, q):
+        self.queries.append(q)
+        if self.busy:
+            raise guests.sources.Busy("rate limit")
+        return list(self.found.values())
+
+    def get(self, sid):
+        return self.found.get(sid)
+
+
+APPLE = [{"id": "ap:1", "path": "netsearch://ap1", "artist": "Whitney Houston", "title": "I Wanna Dance", "explicit": False},
+         {"id": "ap:2", "path": "netsearch://ap2", "artist": "Cardi B", "title": "Up", "explicit": True},
+         {"id": "ap:3", "path": "p2", "artist": "Madonna", "title": "Holiday", "explicit": False},
+         {"id": "ap:4", "path": "netsearch://ap4", "artist": "Prince", "title": "Kiss (Remastered)", "explicit": False}]
+
+
+class OpenSearch(unittest.TestCase):
+    def test_results_carry_ids_not_paths_and_prefer_the_catalogue_entry(self):
+        b = book(source=FakeSource(APPLE))
+        res = b.search("whitney")
+        # Holiday by path and Kiss by artist and title are the catalogue's own songs
+        self.assertEqual([r["id"] for r in res["results"]], ["ap:1", "ap:2", sid("p2"), sid("p3")])
+        self.assertTrue(res["results"][1]["explicit"])  # shown, and allowed (Tony, 2026-11-29)
+        self.assertNotIn("netsearch", str(res))
+
+    def test_any_song_found_can_be_picked(self):
+        b = book(source=FakeSource(APPLE))
+        b.search("whitney")
+        pick, err = b.submit("ap:1", "Ann")
+        self.assertIsNone(err)
+        self.assertEqual(pick.song["path"], "netsearch://ap1")
+        self.assertEqual(b.submit("ap:1", "Bob")[1], "queued")
+        self.assertIsNone(b.submit("ap:2", "Bob")[1])  # explicit is fine, no approval
+        self.assertEqual(b.submit("ap:999", "Cat")[1], "song")  # never shown to anyone
+
+    def test_the_same_song_from_another_path_counts_as_queued(self):
+        b = book(source=FakeSource([{"id": "ap:7", "path": "netsearch://ap7", "artist": "Cameo", "title": "Candy"}]))
+        b.update([song("now"), song("p1", "Cameo", "Candy")], {}, connected=True, automix_on=True)
+        b.search("candy")
+        self.assertEqual(b.submit("ap:7", "Ann")[1], "queued")
+
+    def test_busy_or_off(self):
+        self.assertEqual(book(source=FakeSource(APPLE, busy=True)).search("x y"), {"results": [], "busy": True})
+        self.assertEqual(book().search("whitney"), {"results": [], "off": True})
+
+
 class Views(unittest.TestCase):
     def test_songs_view_sorted_with_ids_not_paths(self):
         view = book().songs_view()

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.0 - 2026-11-29
+- **Guests can search for any song**, not only the catalogue playlist (Tony, 2026-11-29: explicit
+  songs are fine, no approval). The request page searches Apple's catalogue as they type and
+  shows "From the party list" above "From Apple Music". A song that's in the party list keeps
+  its party-list entry.
+- Why Apple: VirtualDJ's streamed songs are `netsearch://ap<id>`, with Apple's own track id
+  (Apple's lookup matched all 3 recorded paths). So a pick names exactly one song VirtualDJ can
+  play, and what a guest types goes to Apple's search, never to VirtualDJ.
+- Placing a searched pick: the app first asks VirtualDJ's own search for that artist and title.
+  If VirtualDJ lists the same id, it adds VirtualDJ's entry, which carries tempo and key, so the
+  pick is placed by flow. Otherwise it adds the song by its Apple id alone.
+- Guards: Apple's search runs at most 15 times a minute for the whole page, with answers kept
+  for an hour, so retyping costs nothing. A guest can only pick a song the page has shown. The
+  same song under another path counts as already queued.
+- **Ran out of songs** stays right across restarts. It's worked out on every tick, not only
+  when autopilot adds a song, so it turns on as soon as nothing fresh is left.
+- New options: `open_search` (on) and `search_country` (`US`).
+
 ## 0.3.1 - 2026-11-29
 - The request page no longer says "Playing now" while Automix is off. It showed the top of the
   Automix list, which isn't playing then (first live test, 2026-11-29).

@@ -27,14 +27,19 @@ Guests pick songs on the **request page**, on the app's own port, not through HA
    (Settings → Accessibility). It asks a first name on every pick and clears itself after 90 s.
 
 What guests can do:
-- Pick a song from the **catalogue** playlist, under a first name. Picks go in round-robin by
+- Search for **any song** in Apple's catalogue (with **open_search** on), or pick from the
+  **catalogue** playlist, under a first name. Explicit songs are allowed and nothing needs
+  approval. Searches go to Apple (`itunes.apple.com`), at most 15 a minute for the whole page.
+  A searched pick is added as VirtualDJ's own entry when VirtualDJ's search lists the same song,
+  otherwise by its Apple id; either way VirtualDJ streams it from Apple Music, so the night needs
+  the internet. Picks go in round-robin by
   name, ahead of autopilot's songs, never ahead of a song Automix has already loaded.
 - At most **max_per_name** (2) songs waiting per name and **max_guest_picks** (10) guest songs
   waiting in all; a song already queued can't be picked again until it plays.
 - They see where their song landed and roughly when it plays, plus the queue with names.
 
-Nothing a guest types reaches VirtualDJ: they pick by id from the catalogue, and the page never
-shows a library path.
+Nothing a guest types reaches VirtualDJ: their words go to Apple's search, they pick by id, and
+the page never shows a library path.
 
 ## Home Assistant entities (MQTT)
 With an MQTT login the app appears in HA as a **Studio 841 Jukebox** device: *VirtualDJ*

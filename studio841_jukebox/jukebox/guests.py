@@ -6,8 +6,10 @@ submits a pick. It never touches VirtualDJ. The service loop places pending pick
 thread (Jukebox.place_picks), so all VirtualDJ I/O stays in one place.
 
 What a guest can do is deliberately narrow (basement-sound jukebox/README.md, "Limits"):
-- pick a song from the curated catalogue, by an opaque id; nothing a guest types reaches
-  VirtualDJ, and library paths never reach the page;
+- pick a song from the curated catalogue, or any song Apple's search finds (sources.py; Tony,
+  2026-11-29: any song, explicit fine, no approval), by an opaque id. What a guest types goes to
+  Apple's search, never to VirtualDJ, and library paths never reach the page. A pick must be a
+  song the page actually showed someone;
 - under a first name (1-20 letters), asked on every pick at the kiosk. Round-robin turns and
   the per-name cap go by the name's letters alone, so "Al", "al." and "A-l" are one guest
   (review, 2026-11-29). A guest can still invent new names; the total cap and the rate limit
@@ -16,6 +18,7 @@ What a guest can do is deliberately narrow (basement-sound jukebox/README.md, "L
   (the kiosk-wide cap), and RATE picks a minute across the whole page.
 """
 import collections, hashlib, re, threading, time
+from . import sources
 
 DEFAULT_LENGTH = 210          # seconds, for a song whose length VirtualDJ didn't give
 RATE = (6, 60)                # at most 6 accepted picks in any 60 s, for the whole page
@@ -51,6 +54,13 @@ def clean_name(raw):
 def name_key(name):
     """Letters only, case-folded: punctuation and spacing don't make a new guest."""
     return "".join(c for c in name if c.isalnum()).casefold()
+
+
+def song_key(song):
+    """Artist and title, letters only, without bracketed extras: the same song under two paths
+    (the catalogue's and a search's) is one song."""
+    title = re.sub(r"[(\[].*?[)\]]", "", song.get("title") or "")
+    return "".join(c for c in f"{song.get('artist') or ''}|{title}" if c.isalnum() or c == "|").casefold()
 
 
 def length_seconds(song):
@@ -93,9 +103,9 @@ class Pick:
 
 
 class RequestBook:
-    def __init__(self, max_per_name=2, max_guest_picks=10, rate=RATE, on_submit=lambda: None):
+    def __init__(self, max_per_name=2, max_guest_picks=10, rate=RATE, on_submit=lambda: None, source=None):
         self.max_per_name, self.max_guest_picks, self.rate = max_per_name, max_guest_picks, rate
-        self.on_submit = on_submit
+        self.on_submit, self.source = on_submit, source  # source: sources.AppleSearch, or None
         self.lock = threading.Lock()
         self.open = False
         self.songs = {}                  # id -> song
@@ -183,11 +193,10 @@ class RequestBook:
             name = clean_name(raw_name)
             if name is None:
                 return None, "name"
-            song = self.songs.get(sid) if isinstance(sid, str) else None
+            song = self._find(sid)
             if song is None:
                 return None, "song"
-            queued = {s.get("path") for s in self.automix} | {p.song["path"] for p in self.pending}
-            if song["path"] in queued:
+            if self._queued(song):
                 return None, "queued"
             waiting = [p.key for p in self.pending]
             waiting += [self.picked[s["path"]][0] for s in self.automix[1:] if s.get("path") in self.picked]
@@ -206,11 +215,40 @@ class RequestBook:
         self.on_submit()
         return pick, None
 
+    def _find(self, sid):
+        if not isinstance(sid, str):
+            return None
+        if sid in self.songs:
+            return self.songs[sid]
+        if self.source and sid.startswith("ap:"):
+            return self.source.get(sid)
+        return None
+
+    def _queued(self, song):
+        """In Automix or pending, by path or as the same artist and title. Call under the lock."""
+        queued = self.automix + [p.song for p in self.pending]
+        return (song["path"] in {s.get("path") for s in queued}
+                or song_key(song) in {song_key(s) for s in queued})
+
+    def search(self, q):
+        """Any song, from the open source. A result that is also in the catalogue goes by the
+        catalogue's id, so the pick keeps VirtualDJ's own entry (tempo and key)."""
+        if not self.source:
+            return {"results": [], "off": True}
+        try:
+            found = self.source.search(q)
+        except sources.Busy:
+            return {"results": [], "busy": True}
+        with self.lock:
+            mine = {s["path"]: i for i, s in self.songs.items()}
+            mine.update({song_key(s): i for i, s in self.songs.items()})
+            return {"results": [{"id": mine.get(s["path"]) or mine.get(song_key(s)) or s["id"], "artist": s["artist"], "title": s["title"],
+                                 "explicit": bool(s.get("explicit")), "queued": self._queued(s)} for s in found]}
+
     def songs_view(self):
         with self.lock:
-            queued = {s.get("path") for s in self.automix} | {p.song["path"] for p in self.pending}
             view = [{"id": i, "artist": s.get("artist") or "", "title": s.get("title") or "",
-                     "queued": s["path"] in queued} for i, s in self.songs.items()]
+                     "queued": self._queued(s)} for i, s in self.songs.items()]
         return sorted(view, key=lambda s: (s["artist"].casefold(), s["title"].casefold()))
 
     def state(self):
@@ -230,4 +268,4 @@ class RequestBook:
         queue = [dict(entry(s), wait=wait_seconds(automix, i, pos))
                  for i, s in enumerate(automix[:QUEUE_SHOWN + 1]) if i > 0] if connected else []
         return {"open": reason is None, "reason": reason, "now": now, "queue": queue, "pending": pending,
-                "max_per_name": self.max_per_name}
+                "max_per_name": self.max_per_name, "search": self.source is not None}
