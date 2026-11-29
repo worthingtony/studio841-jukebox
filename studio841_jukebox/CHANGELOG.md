@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1 - 2026-11-29
+- The request page no longer says "Playing now" while Automix is off. It showed the top of the
+  Automix list, which isn't playing then (first live test, 2026-11-29).
+
 ## 0.3.0 - 2026-11-29
 - **Guest requests, kiosk first.** A request page on its own port (`request_port`, 8842), not
   through HA: guests search the catalogue, tap a song and type a first name, and see where it
