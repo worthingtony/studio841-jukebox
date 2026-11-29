@@ -255,12 +255,13 @@ class RequestBook:
             mine = {s["path"]: i for i, s in self.songs.items()}
             mine.update({song_key(s): i for i, s in self.songs.items()})
             return {"results": [{"id": mine.get(s["path"]) or mine.get(song_key(s)) or s["id"], "artist": s["artist"], "title": s["title"],
-                                 "explicit": bool(s.get("explicit")), "queued": self._queued(s)} for s in found]}
+                                 "explicit": bool(s.get("explicit")), "queued": self._queued(s)}
+                                for s in found if not planner.is_live(s)]}
 
     def songs_view(self):
         with self.lock:
             view = [{"id": i, "artist": s.get("artist") or "", "title": s.get("title") or "",
-                     "queued": self._queued(s)} for i, s in self.songs.items()]
+                     "queued": self._queued(s)} for i, s in self.songs.items() if not planner.is_live(s)]
         return sorted(view, key=lambda s: (s["artist"].casefold(), s["title"].casefold()))
 
     def state(self):

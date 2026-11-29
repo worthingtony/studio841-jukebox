@@ -46,6 +46,9 @@ WIDER_EVERY, WIDER_STALE, WIDER_RETRY, WIDER_PER_ARTIST = 30, 6 * 3600, 600, 40
 # The request page's suggestions: this many, at most SUGGEST_PER_ARTIST by one artist, worked
 # out again when the song playing changes (or after SUGGEST_STALE seconds)
 SUGGEST_COUNT, SUGGEST_PER_ARTIST, SUGGEST_STALE = 12, 2, 300
+# After a start, autopilot waits this long for the artist searches before it repeats a song,
+# as long as 2 or more songs are still queued (0.6.1 repeated one at once, 2026-11-29)
+WIDER_GRACE = 180
 # Folder-request flags the probe tries for the root's subfolders (folder() sends 1: songs)
 PROBE_FLAGS = (0, 2, 3)
 
@@ -76,6 +79,7 @@ class Jukebox:
         self.guest_artists = {}            # artist key -> name, from guest picks
         self.suggest_for, self.suggest_at = None, 0  # the song playing when suggestions were last worked out
         self.probed = False                # the read-only folder probe runs once per run
+        self.started = time.time()
         self.mqtt = None      # MqttBridge, when there is an MQTT login
         self.wake = threading.Event()  # a guest picked: tick now, not in 3 s
         source = sources.AppleSearch(opts["search_country"]) if opts["open_search"] else None
@@ -222,6 +226,23 @@ class Jukebox:
                 info["genius"] = {"path": genius["path"], "songs": len(held), "subfolders": len(subs)}
                 note = f"GeniusDJ at {genius['path']!r} holds {len(held)} songs and {len(subs)} subfolders"
             log.info("VirtualDJ folders: %s; %s", ", ".join(f"{n} ({p})" for n, p in info["root"]) or "none listed", note)
+            # one level into the folders GeniusDJ may live in now ("Ideas", 2026-11-29)
+            for c in root:
+                if not any(w in (c.get("name") or "").lower() for w in ("idea", "online", "genius")) or c is genius:
+                    continue
+                try:
+                    subs, _ = self.vdj.children(c["path"], flag=info.get("flag", 0))
+                except Exception as e:
+                    info.setdefault("inside", {})[c["path"]] = f"error: {e}"
+                    continue
+                info.setdefault("inside", {})[c["path"]] = [[x.get("name"), x.get("path")] for x in subs]
+                log.info("VirtualDJ folders in %s: %s", c.get("name"),
+                         ", ".join(f"{x.get('name')} ({x.get('path')})" for x in subs) or "none listed")
+                g = next((x for x in subs if "genius" in f"{x.get('name')}{x.get('path')}".lower()), None)
+                if g and "genius" not in info:
+                    held = self.vdj.folder(g["path"], timeout=3, settle=0.5)
+                    info["genius"] = {"path": g["path"], "songs": len(held)}
+                    log.info("GeniusDJ is %r in %s, holding %d songs", g["path"], c.get("name"), len(held))
         except Exception as e:
             info["error"] = str(e)
             log.info("VirtualDJ folder probe didn't finish: %s", e)
@@ -257,7 +278,7 @@ class Jukebox:
     def candidates(self, automix, now):
         """(pool, fresh, queued, exclude, keys): what autopilot and the suggestions may choose from.
         fresh = pool minus what's queued, on a deck, pending, played lately, or another version of those."""
-        pool = self.pool()
+        pool = [s for s in self.pool() if not planner.is_live(s)]  # no live versions (Tony, 2026-11-29)
         pending = [p.song for p in self.book.take()]
         queued = ({s.get("path") for s in automix} | {s["path"] for s in pending}
                   | {d.get("path") for d in self.decks.values() if d.get("loaded")})
@@ -386,6 +407,9 @@ class Jukebox:
         song = planner.next_fallback(last, pool, exclude, avoid_artists=avoid, favour=favour, exclude_keys=keys)
         ran_out = None
         if song is None:  # everything played lately: repeat rather than let the music stop
+            if (self.opts["autopilot_artists"] and now - self.started < WIDER_GRACE
+                    and len(ahead) - 1 >= 2):
+                return  # the artist searches are still arriving: wait for them rather than repeat
             song = planner.least_recent(pool, self.played, queued, last, avoid_artists=avoid)
             ran_out = "repeating" if song else "empty"
         self.set_ran_out(ran_out, short)
