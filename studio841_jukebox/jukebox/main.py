@@ -95,8 +95,10 @@ class Jukebox:
             log.warning("autopilot: every song in the catalogue played within %d h; repeating the "
                         "ones played longest ago", self.opts["history_hours"])
         elif value == "empty":
-            log.warning("autopilot: every catalogue song is queued already; nothing left to add (runway short by %d)",
-                        short)
+            # The runway is often full when this is first seen (worked out every tick since 0.4.0):
+            # "(runway short by 0)" read like a fault (2026-11-29)
+            log.warning("autopilot: every catalogue song is queued already; nothing left to add%s",
+                        f" (runway short by {short})" if short else "")
         else:
             log.info("autopilot: new songs to add again")
         self.changed()

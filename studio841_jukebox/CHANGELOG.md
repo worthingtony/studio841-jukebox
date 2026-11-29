@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.2 - 2026-11-29
+- The "nothing left to add" warning no longer ends "(runway short by 0)" when the runway is full.
+  Since 0.4.0 that state is noticed on any tick, often with the runway full.
+
 ## 0.4.1 - 2026-11-29
 - **Follows where Automix really is in its list.** On 2026-11-29 from 13:52 to 14:25, Automix
   played song 6 of 7 while the app took the top song for the one playing. So autopilot fed a
