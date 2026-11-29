@@ -19,4 +19,5 @@ worthingtony/basement-sound `jukebox/README.md` (decisions, protocol evidence, p
 - VirtualDJ connects to the Remote (Bonjour `_vdjremote8._tcp`); accept list is by name.
 - Frame: `8JDV` + uint32 total length + uint16 type + body. Registrations numbered from 0.
 - `get_title` and `get_time` don't work through the Remote; use `get_title_before_remix`, `song_pos`.
-- Folder XML tempo is seconds per beat; key 0-11 minor / 12-23 major from G#.
+- Folder XML tempo is seconds per beat; key 1-12 minor / 13-24 major, both from A; 0 = not analysed
+  (corrected in 0.1.2; flow.py and its tests hold the evidence).

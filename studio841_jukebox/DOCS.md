@@ -11,11 +11,41 @@ Drives VirtualDJ's Automix from Home Assistant by posing as a **VirtualDJ Remote
 - **catalogue** - the curated playlist, as a VirtualDJ folder path: `mylists:/<name>.subfolders`.
 - **autopilot** - off by default. On, it keeps **runway** songs queued, adding catalogue songs
   that flow from the last one. It only ever adds; it never removes or reorders.
+- **history_hours** - autopilot doesn't repeat a song within this many hours. If every song
+  has played in that time, it repeats the one played longest ago rather than let the music
+  stop, and *Ran out of songs* turns on in HA. A small catalogue runs out fast: at about 15
+  songs an hour, 3 hours needs 45 or more.
+
+## Guest requests
+Guests pick songs on the **request page**, on the app's own port, not through HA:
+`http://<the Pi's address>:8842/`. It answers only **request_networks** (the house LAN,
+`172.16.0.0/24`); anything else gets 403.
+
+1. Turn **Requests** on in HA (or the **requests** option). Off, the page says requests are
+   closed. It also closes while VirtualDJ or its Automix is off.
+2. **The kiosk:** an iPad on the house Wi-Fi, Safari on the page, locked with **Guided Access**
+   (Settings → Accessibility). It asks a first name on every pick and clears itself after 90 s.
+
+What guests can do:
+- Pick a song from the **catalogue** playlist, under a first name. Picks go in round-robin by
+  name, ahead of autopilot's songs, never ahead of a song Automix has already loaded.
+- At most **max_per_name** (2) songs waiting per name and **max_guest_picks** (10) guest songs
+  waiting in all; a song already queued can't be picked again until it plays.
+- They see where their song landed and roughly when it plays, plus the queue with names.
+
+Nothing a guest types reaches VirtualDJ: they pick by id from the catalogue, and the page never
+shows a library path.
 
 ## Home Assistant entities (MQTT)
 With an MQTT login the app appears in HA as a **Studio 841 Jukebox** device: *VirtualDJ*
-(connected), *Automix* (running), *Now playing*, *Up next*, *Queue* and an *Autopilot* switch.
-The switch lasts until the app restarts; the **autopilot** option sets the start value.
+(connected), *Automix* (running), *Now playing*, *Up next*, *Queue* (with who picked each song
+in its `picked_by` attribute), *Ran out of songs*, and the *Autopilot* and *Requests* switches.
+The switches last until the app restarts; the **autopilot** and **requests** options set their
+start values.
+
+*Ran out of songs* is a problem sensor: on while autopilot is repeating songs (`reason:
+repeating`) or has nothing at all to add (`reason: empty`, every song is queued already). An
+automation on it can notify you to add songs to the catalogue.
 
 Give the app **its own Mosquitto user, limited by an ACL**, not the Supervisor's MQTT login,
 which reaches every topic on the broker. This app will serve guests; a bug in it shouldn't be

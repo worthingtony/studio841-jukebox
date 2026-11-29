@@ -62,6 +62,156 @@ class Loop(unittest.TestCase):
             for _ in range(3):
                 jb.top_up([{"path": "now"}], time.time())
         self.assertEqual(warn.call_count, 1)
+        self.assertEqual(jb.status["ran_out"], "empty")
+
+
+class ListVdj:
+    """An Automix list that takes drops, for top-up and guest-pick tests."""
+
+    def __init__(self, automix, fail_add=False, lands=True):
+        self.list, self.fail_add, self.lands, self.adds = list(automix), fail_add, lands, []
+
+    def add_to_automix(self, song, position):
+        self.adds.append((song["path"], position))
+        if self.lands:
+            self.list.insert(position, song)
+        if self.fail_add:
+            raise RuntimeError("not at position after the drop")
+        return list(self.list)
+
+    def automix(self):
+        return list(self.list)
+
+
+def s(path, artist=None, **kw):
+    return dict({"path": path, "artist": artist or path, "title": path}, **kw)
+
+
+def jukebox(vdj, catalogue, **opts):
+    jb = main.Jukebox(dict(main.DEFAULTS, **opts), None, vdj=vdj)
+    jb.catalogue = catalogue
+    jb.book.set_catalogue(catalogue)
+    return jb
+
+
+class RanOut(unittest.TestCase):
+    """2026-11-28: `party` held 8 songs, all played within history_hours by 12:27, and the music
+    stopped at 12:53. Now the song played longest ago comes round again, and HA hears about it."""
+
+    def test_repeats_the_oldest_rather_than_stop(self):
+        now = time.time()
+        cat = [s("a", lastplay=str(now - 600)), s("b", lastplay=str(now - 3000)), s("c", lastplay=str(now - 60))]
+        vdj = ListVdj([s("c")])
+        jb = jukebox(vdj, cat, autopilot=True, runway=1)
+        with mock.patch.object(main.log, "warning") as warn:
+            jb.top_up(vdj.automix(), now)
+            jb.top_up(vdj.automix()[:1], now)
+        self.assertEqual(vdj.adds[0], ("b", 1))
+        self.assertEqual(jb.status["ran_out"], "repeating")
+        self.assertEqual(warn.call_count, 1)
+
+    def test_a_fresh_song_clears_it(self):
+        now = time.time()
+        vdj = ListVdj([s("now")])
+        jb = jukebox(vdj, [s("fresh")], autopilot=True, runway=1)
+        jb.status["ran_out"] = "repeating"
+        jb.top_up(vdj.automix(), now)
+        self.assertIsNone(jb.status["ran_out"])
+
+    def test_autopilot_off_clears_it(self):
+        jb = jukebox(ListVdj([]), [], autopilot=True)
+        jb.status["ran_out"] = "empty"
+        jb.set_autopilot(False)
+        self.assertIsNone(jb.status["ran_out"])
+
+
+class GuestPicks(unittest.TestCase):
+    CAT = [s("p1", "Cameo"), s("p2", "Madonna"), s("p3", "Prince")]
+
+    def submit(self, jb, path, name):
+        pick, err = jb.book.submit(main.guests.song_id(path), name)
+        self.assertIsNone(err)
+        return pick
+
+    def setUp(self):
+        self.vdj = ListVdj([s("now"), s("fb1"), s("fb2"), s("fb3")])
+        self.jb = jukebox(self.vdj, self.CAT, requests=True)
+        self.jb.book.update(self.vdj.automix(), {}, connected=True, automix_on=True)
+
+    def test_a_pick_goes_in_ahead_of_the_fallbacks(self):
+        pick = self.submit(self.jb, "p1", "Ann")
+        automix = self.jb.place_picks(self.vdj.automix(), {}, time.time())
+        self.assertEqual(self.vdj.adds, [("p1", 1)])  # no flow data: the first free slot
+        self.assertEqual(pick.result["position"], 1)
+        self.assertEqual(automix[1]["path"], "p1")
+        self.assertIn("p1", self.jb.played)
+
+    def test_round_robin_by_name(self):
+        self.submit(self.jb, "p1", "Ann")
+        self.submit(self.jb, "p2", "Ann")
+        self.submit(self.jb, "p3", "Bob")
+        self.jb.place_picks(self.vdj.automix(), {}, time.time())
+        order = [x["path"] for x in self.vdj.list if x["path"].startswith("p")]
+        self.assertEqual(order, ["p1", "p3", "p2"])  # Bob's first before Ann's second
+
+    def test_never_ahead_of_a_song_already_loaded(self):
+        self.submit(self.jb, "p1", "Ann")
+        decks = {"2": {"loaded": True, "path": "fb1"}}
+        self.jb.place_picks(self.vdj.automix(), decks, time.time())
+        self.assertEqual(self.vdj.adds, [("p1", 2)])
+
+    def test_a_failed_drop_that_landed_counts(self):
+        self.vdj.fail_add = True
+        pick = self.submit(self.jb, "p1", "Ann")
+        with mock.patch.object(main.log, "warning"):
+            self.jb.place_picks(self.vdj.automix(), {}, time.time())
+        self.assertTrue(pick.result["ok"])
+
+    def test_a_failed_drop_that_did_not_land_tells_the_guest(self):
+        self.vdj.fail_add, self.vdj.lands = True, False
+        pick = self.submit(self.jb, "p1", "Ann")
+        with mock.patch.object(main.log, "warning"):
+            self.jb.place_picks(self.vdj.automix(), {}, time.time())
+        self.assertEqual(pick.result, {"ok": False, "error": "failed"})
+
+    def test_autopilot_leaves_a_pending_pick_alone(self):
+        self.submit(self.jb, "p1", "Ann")
+        jb = self.jb
+        jb.opts.update(autopilot=True, runway=10, history_hours=0)
+        jb.catalogue = [s("p1")]
+        with mock.patch.object(main.log, "warning"):
+            jb.top_up(self.vdj.automix(), time.time())
+        self.assertEqual(self.vdj.adds, [])  # p1 is the guest's; nothing else left
+
+    def test_requests_switch_from_ha(self):
+        self.jb.set_requests(False)
+        self.assertEqual(self.jb.book.submit(main.guests.song_id("p1"), "Ann")[1], "closed")
+        self.assertFalse(self.jb.status["requests"])
+        self.jb.set_requests(True)
+        self.assertTrue(self.jb.status["requests"])
+
+    def test_picker_names_reach_the_status(self):
+        self.submit(self.jb, "p1", "Ann")
+        self.jb.place_picks(self.vdj.automix(), {}, time.time())
+        self.assertEqual(self.jb.book.names(), {"p1": "Ann"})
+
+
+class RequestPageStart(unittest.TestCase):
+    def test_serves_the_book_on_its_port(self):
+        import json, urllib.request
+        jb = main.Jukebox(dict(main.DEFAULTS), None, vdj=FakeVdj(fail=0))
+        with mock.patch.object(main.log, "info"):
+            srv = main.start_request_page(jb, dict(main.DEFAULTS, request_port=0, request_networks="127.0.0.0/8"))
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        with urllib.request.urlopen(f"http://127.0.0.1:{srv.server_address[1]}/api/state", timeout=5) as r:
+            self.assertEqual(json.load(r)["reason"], "closed")  # requests start closed
+
+    def test_a_bad_network_option_means_no_page(self):
+        jb = main.Jukebox(dict(main.DEFAULTS), None, vdj=FakeVdj(fail=0))
+        with mock.patch.object(main.log, "error") as err:
+            self.assertIsNone(main.start_request_page(jb, dict(main.DEFAULTS, request_networks="house")))
+        err.assert_called_once()
 
 
 if __name__ == "__main__":

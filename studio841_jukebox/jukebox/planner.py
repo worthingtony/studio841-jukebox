@@ -7,7 +7,9 @@ Fairness comes first, flow second:
 - Within what fairness allows, a pick may move up to MAX_SHIFT slots later to sit where it
   flows best (flow.score with both neighbours).
 - Fallback songs from the curated catalogue keep a runway of songs queued, each chosen to
-  flow from the one before; nothing repeats within the history window.
+  flow from the one before, with no artist twice within ARTIST_GAP songs where the list allows.
+  Nothing repeats within the history window, until the catalogue runs out: then the song
+  played longest ago comes round again, rather than silence.
 
 All pure functions over song dicts (from VdjRemote.folder) so they test without VirtualDJ.
 `guest_of` maps a pending pick's path to its guest's name; anything else is a fallback.
@@ -16,6 +18,7 @@ import random
 from . import flow
 
 MAX_SHIFT = 2
+ARTIST_GAP = 3
 
 
 def _layers(automix, start, guest_of):
@@ -64,13 +67,49 @@ def runway_short(automix, start, runway):
     return max(0, runway - (len(automix) - start))
 
 
-def next_fallback(last, catalogue, exclude, rng=random, top=3):
+def _artist(song):
+    return " ".join((song.get("artist") or "").split()).casefold()
+
+
+def recent_artists(automix, n=ARTIST_GAP):
+    """The artists of the last `n` songs in the list, for spacing fallbacks."""
+    return {a for a in (_artist(s) for s in automix[-n:]) if a}
+
+
+def first_free(automix, decks):
+    """The first Automix index a new song may go at: 1, right after the song playing, or 2 if
+    Automix has already loaded index 1 on the other deck."""
+    if len(automix) > 1 and any(d.get("loaded") and d.get("path") == automix[1].get("path")
+                                for d in (decks or {}).values()):
+        return 2
+    return 1
+
+
+def next_fallback(last, catalogue, exclude, rng=random, top=3, avoid_artists=()):
     """A catalogue song that flows well from `last`, not in `exclude` (paths queued or played
-    recently). Picks among the best `top` so the night doesn't run on rails."""
+    recently). Picks among the best `top` so the night doesn't run on rails. Skips artists in
+    `avoid_artists` while anyone else is left; a small list would rather repeat an artist than
+    leave a gap."""
     pool = [s for s in catalogue if s.get("path") not in exclude]
+    pool = [s for s in pool if _artist(s) not in avoid_artists] or pool
     if not pool:
         return None
     if last is None:
         return rng.choice(pool)
     ranked = sorted(pool, key=lambda s: flow.score(last, s), reverse=True)
     return rng.choice(ranked[:top])
+
+
+def least_recent(catalogue, played, queued, last=None, top=3, avoid_artists=()):
+    """When everything has played within the history window: a song played longest ago, so the
+    music repeats rather than stops. The best flow among the `top` oldest. None only when every
+    song is already queued."""
+    def when(s):
+        return max(float(s.get("lastplay") or 0), played.get(s.get("path"), 0))
+    pool = sorted((s for s in catalogue if s.get("path") not in queued), key=when)[:top]
+    pool = [s for s in pool if _artist(s) not in avoid_artists] or pool
+    if not pool:
+        return None
+    if last is None:
+        return pool[0]
+    return max(pool, key=lambda s: flow.score(last, s))

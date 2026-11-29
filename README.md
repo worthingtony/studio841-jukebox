@@ -16,7 +16,8 @@ decisions and the protocol evidence live in
 | 0.2.0 | HA entities over MQTT: connected, Automix, now playing, up next, queue, Autopilot switch |
 | 0.2.1 | No repeats across restarts (VirtualDJ's lastplay); quicker stall recovery; MQTT access-list self-check |
 | 0.2.2 | The ACL self-check proves itself: a retained probe comes back only if the list is off |
-| next | Guest picks (round-robin, flow-aware slots), admin controls, MQTT entities, approve/deny notifications, request and TV pages |
+| 0.3.0 | **Guest requests, kiosk first:** a request page on its own port (round-robin by name, flow-aware slots, per-name and total caps), a Requests switch in HA; autopilot repeats the oldest song rather than go silent, and a Ran out of songs sensor says so |
+| next | TV page, phones on the guest Wi-Fi (homelab#98), open search with approve/deny |
 
 ## Install
 Settings → Apps → App store → ⋮ → Repositories → add `https://github.com/worthingtony/studio841-jukebox`,
@@ -31,14 +32,18 @@ studio841_jukebox/
   jukebox/vdjremote.py     the VirtualDJ Remote protocol (standard library)
   jukebox/flow.py          tempo and key (Camelot) scoring
   jukebox/planner.py       round-robin + flow slot choice, fallback runway
+  jukebox/guests.py        guest-pick rules: names, caps, waits (no I/O)
+  jukebox/requestpage.py   the request page server (its own port)
   jukebox/main.py          the service and status page
   tests/                   cd studio841_jukebox && python3 -m unittest discover tests
 ```
 
 ## Safety
-- The app has **no Home Assistant or Supervisor API access** - guests will reach its request page
-  from an open Wi-Fi, so a bug there reaches only this container.
-- The status page answers only HA's ingress proxy.
+- The app has **no Home Assistant or Supervisor API access** - guests reach its request page, so
+  a bug there stays out of HA. While the Mosquitto access list has no effect it does reach every
+  MQTT topic; that risk is accepted (basement-sound `jukebox/README.md`, Decided 2026-11-28).
+- The status page answers only HA's ingress proxy. The request page answers only
+  `request_networks`, takes guests' picks by id from the catalogue, and never shows a library path.
 - The Remote protocol is undocumented and could change with a VirtualDJ update.
 
 MIT licence. Not affiliated with Atomix Productions / VirtualDJ.

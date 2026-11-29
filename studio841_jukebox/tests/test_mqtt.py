@@ -18,7 +18,7 @@ def song(artist, title, path, bpm=None, key=None):
 class Mqtt(unittest.TestCase):
     def test_every_topic_is_inside_the_acl(self):
         topics = [t for t, _ in mqtt.discovery("x")] + list(mqtt.payloads({}).keys())
-        topics += [mqtt.STATUS, mqtt.AUTOPILOT_SET]
+        topics += [mqtt.STATUS, mqtt.AUTOPILOT_SET, mqtt.REQUESTS_SET]
         for cfg in (json.loads(p) for _, p in mqtt.discovery("x")):
             topics += [v for k, v in cfg.items() if k.endswith("_topic")]
         for t in topics:
@@ -39,7 +39,17 @@ class Mqtt(unittest.TestCase):
         self.assertEqual(names["studio841_jukebox_now_playing"], "Now playing")
         self.assertEqual(names["studio841_jukebox_virtualdj"], "VirtualDJ")
         self.assertEqual(names["studio841_jukebox_autopilot"], "Autopilot")
-        self.assertEqual(len(names), 6)
+        self.assertEqual(names["studio841_jukebox_requests"], "Requests")
+        self.assertEqual(names["studio841_jukebox_ran_out"], "Ran out of songs")
+        self.assertEqual(len(names), 8)
+
+    def test_ran_out_is_a_problem_sensor_with_the_reason(self):
+        cfg = {json.loads(p)["unique_id"]: json.loads(p) for _, p in mqtt.discovery("x")}["studio841_jukebox_ran_out"]
+        self.assertEqual(cfg["device_class"], "problem")
+        self.assertEqual(cfg["json_attributes_topic"], mqtt.STATE)
+        state = json.loads(mqtt.payloads({"connected": True, "ran_out": "repeating", "catalogue": 8})[mqtt.STATE])
+        self.assertEqual((state["ran_out"], state["catalogue"]), ("repeating", 8))
+        self.assertIsNone(json.loads(mqtt.payloads({"connected": True})[mqtt.STATE])["ran_out"])
 
     def test_payloads_take_now_playing_from_the_top_of_automix(self):
         top = song("Cameo", "Candy", "netsearch://ap1", bpm=112, key=17)
@@ -48,20 +58,26 @@ class Mqtt(unittest.TestCase):
                   "decks": {"1": {"loaded": True, "audible": True, "path": "netsearch://ap1", "pos": 0.29, "bpm": 112.4}}}
         p = mqtt.payloads(status)
         state = json.loads(p[mqtt.STATE])
-        self.assertEqual(state, {"connected": True, "automix_on": True, "autopilot": True,
+        self.assertEqual(state, {"connected": True, "automix_on": True, "autopilot": True, "requests": False,
+                                 "ran_out": None, "catalogue": 0,
                                  "now_playing": "Cameo - Candy", "up_next": "Madonna - Holiday", "queue": 6})
         now = json.loads(p[mqtt.NOW])
         self.assertEqual((now["bpm"], now["key"], now["position"]), (112.0, "C#", 0.29))
-        self.assertEqual(json.loads(p[mqtt.QUEUE])["songs"], ["Madonna - Holiday"])
+        self.assertEqual(json.loads(p[mqtt.QUEUE]), {"songs": ["Madonna - Holiday"], "picked_by": [None]})
+
+    def test_queue_names_who_picked_each_song(self):
+        status = {"connected": True, "automix_on": True, "picked_by": {"p2": "Ann"},
+                  "automix": [song("a", "b", "p1"), song("Madonna", "Holiday", "p2"), song("c", "d", "p3")]}
+        self.assertEqual(json.loads(mqtt.payloads(status)[mqtt.QUEUE])["picked_by"], ["Ann", None])
 
     def test_disconnected_clears_now_playing(self):
         state = json.loads(mqtt.payloads({"connected": False, "automix": [song("a", "b", "p")]})[mqtt.STATE])
         self.assertEqual((state["connected"], state["now_playing"], state["queue"]), (False, "", 0))
 
-    def test_autopilot_command(self):
-        self.assertIs(mqtt.autopilot_command(b"ON"), True)
-        self.assertIs(mqtt.autopilot_command(b"off"), False)
-        self.assertIsNone(mqtt.autopilot_command(b"maybe"))
+    def test_switch_command(self):
+        self.assertIs(mqtt.switch_command(b"ON"), True)
+        self.assertIs(mqtt.switch_command(b"off"), False)
+        self.assertIsNone(mqtt.switch_command(b"maybe"))
 
     def test_version_matches_config(self):
         config = (Path(__file__).parent.parent / "config.yaml").read_text()

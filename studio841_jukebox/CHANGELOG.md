@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.0 - 2026-11-29
+- **Guest requests, kiosk first.** A request page on its own port (`request_port`, 8842), not
+  through HA: guests search the catalogue, tap a song and type a first name, and see where it
+  landed ("#3, in about 14 min"). Built for an iPad in Guided Access: it asks a name on every
+  pick and tidies up after 90 s. The page shows now playing and the queue, with who picked what.
+- Picks go in by turn: round-robin by name (everyone's first pick before anyone's second), ahead
+  of autopilot's songs, never ahead of a song Automix has already loaded, and up to two slots
+  later where the mix flows better. At most `max_per_name` (2) waiting per name,
+  `max_guest_picks` (10) in all, and 6 picks a minute across the page.
+- Guests pick from the catalogue by an opaque id: nothing they type reaches VirtualDJ, and no
+  library path reaches the page. The page answers only `request_networks` (the house LAN), takes
+  only small same-origin JSON posts, and sends a CSP that allows only its own script and style.
+- **Requests** switch in HA, off by default (the `requests` option sets the start value). Off,
+  or with VirtualDJ or its Automix off, the page says so and takes no picks.
+- **Repeats rather than silence.** On 2026-11-28 the `party` playlist had 8 songs; by 12:27 all
+  had played within `history_hours`, autopilot had nothing to add, and the music stopped at
+  12:53. Now autopilot adds the song played longest ago instead.
+- **Ran out of songs** in HA (a problem sensor): on while autopilot is repeating, or has nothing
+  at all to add; its `reason` attribute says which. Hang a notification on it.
+- Autopilot spaces artists: no artist again within 3 songs, while the list has anyone else.
+- The status page shows whether requests are open, the ran-out warning, and who picked each song.
+
 ## 0.2.2 - 2026-10-26
 - The access-list self-check has its own positive control. 0.2.1 listened to `#` for 5 s and
   said "reads OK" with the list **off** (first run, 2026-10-26 18:59), because nothing else on the

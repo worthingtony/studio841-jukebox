@@ -1,0 +1,228 @@
+"""
+Guest picks: the rules behind the request page (requestpage.py).
+
+The request page only ever calls RequestBook: it lists the catalogue, shows the queue and
+submits a pick. It never touches VirtualDJ. The service loop places pending picks on its own
+thread (Jukebox.place_picks), so all VirtualDJ I/O stays in one place.
+
+What a guest can do is deliberately narrow (basement-sound jukebox/README.md, "Limits"):
+- pick a song from the curated catalogue, by an opaque id; nothing a guest types reaches
+  VirtualDJ, and library paths never reach the page;
+- under a first name (1-20 letters), asked on every pick at the kiosk. Round-robin turns go
+  by name (planner.insert_position);
+- at most `max_per_name` songs waiting per name, `max_guest_picks` guest songs waiting in all
+  (the kiosk-wide cap), and RATE picks a minute across the whole page.
+"""
+import collections, hashlib, re, threading, time
+
+DEFAULT_LENGTH = 210          # seconds, for a song whose length VirtualDJ didn't give
+RATE = (6, 60)                # at most 6 accepted picks in any 60 s, for the whole page
+NAME = re.compile(r"^[^\W_](?:[^\W_]|[ '\-.])*$")  # letters and digits, inner spaces ' - .
+MAX_NAME = 20
+QUEUE_SHOWN = 20
+
+MESSAGES = {  # what the page says; the codes are the API
+    "closed": "Requests are closed right now.",
+    "off": "The jukebox is off right now.",
+    "name": "Type a first name (letters, up to 20).",
+    "song": "That song isn't on the list any more.",
+    "queued": "That one's already in the queue.",
+    "limit": "That name has songs waiting already. Pick again once one plays.",
+    "full": "The queue is full. Try again in a few minutes.",
+    "busy": "Lots of picks right now. Try again in a minute.",
+    "failed": "That one couldn't be added. Try another.",
+}
+
+
+def song_id(path):
+    return hashlib.sha256(path.encode()).hexdigest()[:16]
+
+
+def clean_name(raw):
+    """The name as shown, or None if it isn't a plausible first name."""
+    if not isinstance(raw, str) or any(c.isspace() and c != " " for c in raw):
+        return None
+    name = " ".join(raw.split())
+    return name if 0 < len(name) <= MAX_NAME and NAME.match(name) else None
+
+
+def name_key(name):
+    return " ".join(name.split()).casefold()
+
+
+def length_seconds(song):
+    """VirtualDJ's `length`: '03:21' in Network Control (2026-10-25). The folder XML's form isn't
+    checked, so this also takes h:mm:ss and plain seconds, and falls back to DEFAULT_LENGTH."""
+    raw = (song or {}).get("length") or ""
+    try:
+        parts = [float(p) for p in raw.split(":")]
+    except ValueError:
+        return DEFAULT_LENGTH
+    secs = 0.0
+    for p in parts:
+        secs = secs * 60 + p
+    return int(secs) if 0 < secs < 4 * 3600 else DEFAULT_LENGTH
+
+
+def now_position(automix, decks):
+    """How far (0-1) the song at the top of Automix has played, from the deck holding it."""
+    if not automix:
+        return None
+    path = automix[0].get("path")
+    for d in (decks or {}).values():
+        if d.get("loaded") and d.get("path") == path and d.get("pos") is not None:
+            return d["pos"]
+    return None
+
+
+def wait_seconds(automix, index, now_pos):
+    """Roughly how long until automix[index] starts: what's left of the song playing plus every
+    song ahead of it. Automix's crossfades make it a little shorter."""
+    left = length_seconds(automix[0]) * (1 - now_pos if now_pos is not None else 0.5)
+    return int(left + sum(length_seconds(s) for s in automix[1:index]))
+
+
+class Pick:
+    def __init__(self, song, name, at):
+        self.song, self.name, self.key, self.at = song, name, name_key(name), at
+        self.done = threading.Event()
+        self.result = None
+
+
+class RequestBook:
+    def __init__(self, max_per_name=2, max_guest_picks=10, rate=RATE, on_submit=lambda: None):
+        self.max_per_name, self.max_guest_picks, self.rate = max_per_name, max_guest_picks, rate
+        self.on_submit = on_submit
+        self.lock = threading.Lock()
+        self.open = False
+        self.songs = {}                  # id -> song
+        self.automix, self.decks = [], {}
+        self.connected, self.automix_on = False, None
+        self.pending = []                # Picks not yet in Automix, oldest first
+        self.picked = {}                 # path -> (name key, name shown), for picks in Automix
+        self.accepted = collections.deque()
+
+    # --- from the service loop and HA ---
+    def set_open(self, on):
+        with self.lock:
+            self.open = bool(on)
+
+    def set_catalogue(self, catalogue):
+        with self.lock:
+            self.songs = {song_id(s["path"]): s for s in catalogue if s.get("path")}
+
+    def update(self, automix, decks, connected, automix_on):
+        """Every tick. Forgets picks that have played; fails pending ones if the jukebox went off."""
+        with self.lock:
+            self.automix, self.decks = list(automix), dict(decks or {})
+            self.connected, self.automix_on = connected, automix_on
+            paths = {s.get("path") for s in self.automix}
+            self.picked = {p: v for p, v in self.picked.items() if p in paths}
+            gone = [] if connected else self.pending
+            if gone:
+                self.pending = []
+        for pick in gone:
+            self._finish(pick, {"ok": False, "error": "off"})
+
+    def take(self):
+        """Pending picks, oldest first. They stay pending until placed() or failed()."""
+        with self.lock:
+            return list(self.pending)
+
+    def placed(self, pick, automix, decks):
+        with self.lock:
+            self.automix = list(automix)
+            if pick in self.pending:
+                self.pending.remove(pick)
+            path = pick.song["path"]
+            self.picked[path] = (pick.key, pick.name)
+            index = next((i for i, s in enumerate(self.automix) if s.get("path") == path), None)
+            pos = now_position(self.automix, decks)
+        result = {"ok": True, "position": index, "wait": wait_seconds(self.automix, index, pos) if index else 0}
+        self._finish(pick, result)
+
+    def failed(self, pick, code):
+        with self.lock:
+            if pick in self.pending:
+                self.pending.remove(pick)
+        self._finish(pick, {"ok": False, "error": code})
+
+    def guest_of(self):
+        """path -> name key, for planner.insert_position."""
+        with self.lock:
+            return {p: k for p, (k, _) in self.picked.items()}
+
+    def names(self):
+        """path -> the name shown, for the admin status page and HA."""
+        with self.lock:
+            return {p: n for p, (_, n) in self.picked.items()}
+
+    @staticmethod
+    def _finish(pick, result):
+        pick.result = result
+        pick.done.set()
+
+    # --- from the request page ---
+    def _closed(self):
+        if not self.open:
+            return "closed"
+        if not (self.connected and self.automix_on):
+            return "off"
+        return None
+
+    def submit(self, sid, raw_name, now=None):
+        """(Pick, None), or (None, error code)."""
+        now = time.time() if now is None else now
+        with self.lock:
+            err = self._closed()
+            if err:
+                return None, err
+            name = clean_name(raw_name)
+            if name is None:
+                return None, "name"
+            song = self.songs.get(sid) if isinstance(sid, str) else None
+            if song is None:
+                return None, "song"
+            queued = {s.get("path") for s in self.automix} | {p.song["path"] for p in self.pending}
+            if song["path"] in queued:
+                return None, "queued"
+            waiting = [p.key for p in self.pending]
+            waiting += [self.picked[s["path"]][0] for s in self.automix[1:] if s.get("path") in self.picked]
+            if waiting.count(name_key(name)) >= self.max_per_name:
+                return None, "limit"
+            if len(waiting) >= self.max_guest_picks:
+                return None, "full"
+            limit, window = self.rate
+            while self.accepted and self.accepted[0] <= now - window:
+                self.accepted.popleft()
+            if len(self.accepted) >= limit:
+                return None, "busy"
+            self.accepted.append(now)
+            pick = Pick(song, name, now)
+            self.pending.append(pick)
+        self.on_submit()
+        return pick, None
+
+    def songs_view(self):
+        with self.lock:
+            queued = {s.get("path") for s in self.automix} | {p.song["path"] for p in self.pending}
+            view = [{"id": i, "artist": s.get("artist") or "", "title": s.get("title") or "",
+                     "queued": s["path"] in queued} for i, s in self.songs.items()]
+        return sorted(view, key=lambda s: (s["artist"].casefold(), s["title"].casefold()))
+
+    def state(self):
+        """Now playing and the queue, with who picked what. No paths."""
+        with self.lock:
+            reason = self._closed()
+            automix, picked = list(self.automix), dict(self.picked)
+            pos = now_position(automix, self.decks)
+            pending, connected = len(self.pending), self.connected
+
+        def entry(s):
+            return {"artist": s.get("artist") or "", "title": s.get("title") or "",
+                    "name": picked.get(s.get("path"), (None, None))[1]}
+        now = entry(automix[0]) if automix and connected else None
+        queue = [dict(entry(s), wait=wait_seconds(automix, i, pos))
+                 for i, s in enumerate(automix[:QUEUE_SHOWN + 1]) if i > 0] if connected else []
+        return {"open": reason is None, "reason": reason, "now": now, "queue": queue, "pending": pending,
+                "max_per_name": self.max_per_name}
