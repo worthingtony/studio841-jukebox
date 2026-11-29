@@ -8,8 +8,10 @@ thread (Jukebox.place_picks), so all VirtualDJ I/O stays in one place.
 What a guest can do is deliberately narrow (basement-sound jukebox/README.md, "Limits"):
 - pick a song from the curated catalogue, by an opaque id; nothing a guest types reaches
   VirtualDJ, and library paths never reach the page;
-- under a first name (1-20 letters), asked on every pick at the kiosk. Round-robin turns go
-  by name (planner.insert_position);
+- under a first name (1-20 letters), asked on every pick at the kiosk. Round-robin turns and
+  the per-name cap go by the name's letters alone, so "Al", "al." and "A-l" are one guest
+  (review, 2026-11-29). A guest can still invent new names; the total cap and the rate limit
+  bound that;
 - at most `max_per_name` songs waiting per name, `max_guest_picks` guest songs waiting in all
   (the kiosk-wide cap), and RATE picks a minute across the whole page.
 """
@@ -17,7 +19,7 @@ import collections, hashlib, re, threading, time
 
 DEFAULT_LENGTH = 210          # seconds, for a song whose length VirtualDJ didn't give
 RATE = (6, 60)                # at most 6 accepted picks in any 60 s, for the whole page
-NAME = re.compile(r"^[^\W_](?:[^\W_]|[ '\-.])*$")  # letters and digits, inner spaces ' - .
+NAME = re.compile(r"^[^\W\d_](?:[^\W\d_]|[ '\-.])*$")  # letters, with inner spaces ' - .
 MAX_NAME = 20
 QUEUE_SHOWN = 20
 
@@ -47,7 +49,8 @@ def clean_name(raw):
 
 
 def name_key(name):
-    return " ".join(name.split()).casefold()
+    """Letters only, case-folded: punctuation and spacing don't make a new guest."""
+    return "".join(c for c in name if c.isalnum()).casefold()
 
 
 def length_seconds(song):

@@ -207,6 +207,19 @@ class RequestPageStart(unittest.TestCase):
         with urllib.request.urlopen(f"http://127.0.0.1:{srv.server_address[1]}/api/state", timeout=5) as r:
             self.assertEqual(json.load(r)["reason"], "closed")  # requests start closed
 
+    def test_a_taken_port_means_no_page_not_no_jukebox(self):
+        # review 2026-11-29: an OSError here used to end main() before jb.run(), music and all
+        import socket
+        taken = socket.socket()
+        taken.bind(("0.0.0.0", 0))
+        taken.listen()
+        self.addCleanup(taken.close)
+        jb = main.Jukebox(dict(main.DEFAULTS), None, vdj=FakeVdj(fail=0))
+        with mock.patch.object(main.log, "error") as err:
+            opts = dict(main.DEFAULTS, request_port=taken.getsockname()[1], request_networks="127.0.0.0/8")
+            self.assertIsNone(main.start_request_page(jb, opts))
+        err.assert_called_once()
+
     def test_a_bad_network_option_means_no_page(self):
         jb = main.Jukebox(dict(main.DEFAULTS), None, vdj=FakeVdj(fail=0))
         with mock.patch.object(main.log, "error") as err:

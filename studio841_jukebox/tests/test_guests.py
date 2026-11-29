@@ -32,11 +32,13 @@ class Names(unittest.TestCase):
         self.assertEqual(guests.clean_name("Mary  Jo"), "Mary Jo")
         self.assertEqual(guests.clean_name("O'Neil-Smith"), "O'Neil-Smith")
         self.assertEqual(guests.clean_name("Zoë"), "Zoë")
-        for bad in ("", "   ", "x" * 21, "<b>", "a\nb", "a\x00", 42, None, "Ann;drop"):
+        for bad in ("", "   ", "x" * 21, "<b>", "a\nb", "a\x00", 42, None, "Ann;drop", "Ann2", "..."):
             self.assertIsNone(guests.clean_name(bad), repr(bad))
 
-    def test_name_key_ignores_case_and_spacing(self):
+    def test_name_key_ignores_case_spacing_and_punctuation(self):
         self.assertEqual(guests.name_key("Mary  JO"), guests.name_key("mary jo"))
+        # review 2026-11-29: "Al", "Al." and "A-l" were three guests, each with 2 slots
+        self.assertEqual({guests.name_key(n) for n in ("Al", "Al.", "A-l", "a l", "AL'")}, {"al"})
 
 
 class Lengths(unittest.TestCase):

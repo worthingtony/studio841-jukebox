@@ -100,6 +100,8 @@ class Page(unittest.TestCase):
         self.assertEqual(r.status, 400)
         r, _ = self.request("POST", "/api/pick", b"[1]", {"Content-Type": "application/json"})
         self.assertEqual(r.status, 400)
+        r, _ = self.request("POST", "/api/pick", b"[" * 1000, {"Content-Type": "application/json"})
+        self.assertEqual(r.status, 400)  # too deep for json: RecursionError, not a dead thread
         r, _ = self.request("POST", "/api/songs", b"{}", {"Content-Type": "application/json"})
         self.assertEqual(r.status, 404)
 
@@ -117,6 +119,26 @@ class Page(unittest.TestCase):
             self.assertTrue(requestpage.local_host(host), host)
         for host in ("", None, "evil.com", "jukebox.example.org:8842"):
             self.assertFalse(requestpage.local_host(host), host)
+
+    def test_connections_are_capped(self):
+        import socket
+        self.serve()
+        self.srv.slots = threading.BoundedSemaphore(1)
+        port = self.srv.server_address[1]
+        held = socket.create_connection(("127.0.0.1", port))  # opens, sends nothing
+        self.addCleanup(held.close)
+        threading.Event().wait(0.2)
+        extra = socket.create_connection(("127.0.0.1", port), timeout=3)
+        self.addCleanup(extra.close)
+        extra.sendall(b"GET /api/state HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        try:
+            answer = extra.recv(100)
+        except ConnectionResetError:  # closed while the request was unread
+            answer = b""
+        self.assertEqual(answer, b"")  # closed without an answer
+        held.close()
+        threading.Event().wait(0.3)
+        self.assertEqual(self.request("GET", "/api/state")[0].status, 200)  # the slot came back
 
     def test_parse_networks(self):
         nets = requestpage.parse_networks("172.16.0.0/24, 192.168.22.0/24")

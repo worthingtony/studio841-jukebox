@@ -10,13 +10,14 @@ its own name to the Pi and read the queue), JSON only, a small body, same-origin
 and a short socket timeout. On the way out: a CSP that allows only this server's own script and style, no
 caching, and no library paths (songs go by opaque id).
 """
-import ipaddress, json, logging, socketserver, urllib.parse
+import ipaddress, json, logging, socketserver, threading, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import guests
 
 log = logging.getLogger(__name__)
 
 MAX_BODY = 1024
+MAX_CONNECTIONS = 32  # open at once; more are closed straight away (review, 2026-11-29)
 PICK_WAIT = 12  # seconds a POST waits for the service loop to place the pick
 STATUS_FOR = {"name": 400, "song": 400, "busy": 429}  # everything else refused: 409
 HEADERS = {
@@ -113,7 +114,7 @@ def make_handler(book, networks, wait=PICK_WAIT):
                 return self.refuse(413)
             try:
                 data = json.loads(self.rfile.read(length))
-            except ValueError:
+            except (ValueError, RecursionError):  # '[' * 1000 nests too deep
                 return self.refuse(400)
             if not isinstance(data, dict):
                 return self.refuse(400)
@@ -133,7 +134,30 @@ def make_handler(book, networks, wait=PICK_WAIT):
 
 
 class RequestServer(ThreadingHTTPServer):
+    """A thread per connection, at most MAX_CONNECTIONS at once: a client that opens many and
+    drips bytes (each read has a 10 s timeout) can't take every thread."""
     daemon_threads = True
+    max_connections = MAX_CONNECTIONS
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.slots = threading.BoundedSemaphore(self.max_connections)
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
 
     def server_bind(self):
         # As StatusServer: skip HTTPServer's reverse-DNS lookup of its own address (35 s here)

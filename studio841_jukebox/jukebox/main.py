@@ -271,7 +271,11 @@ def start_request_page(jb, opts):
     except ValueError as e:
         log.error("request_networks: %s - no request page", e)
         return None
-    srv = requestpage.RequestServer(("0.0.0.0", opts["request_port"]), requestpage.make_handler(jb.book, networks))
+    try:
+        srv = requestpage.RequestServer(("0.0.0.0", opts["request_port"]), requestpage.make_handler(jb.book, networks))
+    except OSError as e:  # port taken: the jukebox carries on without guest picks
+        log.error("request page on :%d: %s - no request page", opts["request_port"], e)
+        return None
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     log.info("request page on :%d for %s; requests %s", opts["request_port"],
              ", ".join(map(str, networks)) or "no one", "open" if opts["requests"] else "closed")

@@ -8,10 +8,12 @@
 - Picks go in by turn: round-robin by name (everyone's first pick before anyone's second), ahead
   of autopilot's songs, never ahead of a song Automix has already loaded, and up to two slots
   later where the mix flows better. At most `max_per_name` (2) waiting per name,
-  `max_guest_picks` (10) in all, and 6 picks a minute across the page.
+  `max_guest_picks` (10) in all, and 6 picks a minute across the page. Names are letters only,
+  and "Al", "al." and "A-l" count as one name.
 - Guests pick from the catalogue by an opaque id: nothing they type reaches VirtualDJ, and no
   library path reaches the page. The page answers only `request_networks` (the house LAN), takes
-  only small same-origin JSON posts, and sends a CSP that allows only its own script and style.
+  only small same-origin JSON posts, holds at most 32 connections, and sends a CSP that allows
+  only its own script and style. If its port is taken, the jukebox runs on without it.
 - **Requests** switch in HA, off by default (the `requests` option sets the start value). Off,
   or with VirtualDJ or its Automix off, the page says so and takes no picks.
 - **Repeats rather than silence.** On 2026-11-28 the `party` playlist had 8 songs; by 12:27 all
