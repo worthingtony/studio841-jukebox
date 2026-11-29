@@ -243,11 +243,12 @@ class Jukebox:
         cat = {s["path"] for s in self.catalogue}
         ranked = sorted((s for s in fresh if s["path"] not in cat),
                         key=lambda s: flow.score(playing, s) if playing else 0.5, reverse=True)
-        out, per = [], {}
+        out, per, seen = [], {}, set()
         for s in ranked:
-            a = planner.main_artist(s.get("artist")).casefold()
-            if per.get(a, 0) < SUGGEST_PER_ARTIST:
+            a, k = planner.main_artist(s.get("artist")).casefold(), planner.song_key(s)
+            if per.get(a, 0) < SUGGEST_PER_ARTIST and k not in seen:  # one card per song, not per version
                 per[a] = per.get(a, 0) + 1
+                seen.add(k)
                 out.append(s)
             if len(out) == SUGGEST_COUNT:
                 break

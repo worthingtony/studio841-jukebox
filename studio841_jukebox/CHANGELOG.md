@@ -3,6 +3,8 @@
 ## 0.6.1 - 2026-11-29
 - **Suggestions fill in after a restart.** They're worked out again whenever the pool grows. 0.6.0
   kept the first 2 for 5 minutes, because the artist searches arrive one every 30 s.
+- **One suggestion per song.** 0.6.0 listed "West End Girls" and "Never Ever" twice each, once per
+  album version.
 - **The GeniusDJ probe tries other request flags.** In 0.6.0 the root came back with no subfolders:
   the request flag folder() sends (1) seems to ask for songs. The probe now tries flags 0, 2 and 3
   for the root, and logs each reply's opening tag and how many subfolders it held. Which flag the

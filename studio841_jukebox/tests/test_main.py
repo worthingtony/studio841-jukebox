@@ -415,6 +415,16 @@ class Suggested(unittest.TestCase):
         self.assertNotIn("w_queued", got)
         self.assertIn("w_far", got)
 
+    def test_one_card_per_song_not_per_version(self):
+        # 2026-11-29 16:39: "West End Girls" and "Never Ever" each appeared twice (two albums)
+        now = time.time()
+        jb = jukebox(ListVdj([]), [])
+        jb.wider["x"] = (now, [dict(s("w1", "Pet Shop Boys"), title="West End Girls"),
+                               dict(s("w2", "Pet Shop Boys"), title="West End Girls (2018 Remaster)"),
+                               dict(s("w3", "Pet Shop Boys"), title="It's a Sin")])
+        jb.suggest([s("now")], now)
+        self.assertEqual(len(jb.book.suggested), 2)
+
     def test_refreshes_when_the_song_changes_not_every_tick(self):
         now = time.time()
         jb = jukebox(ListVdj([]), [])
