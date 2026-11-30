@@ -18,7 +18,7 @@ def song(artist, title, path, bpm=None, key=None):
 class Mqtt(unittest.TestCase):
     def test_every_topic_is_inside_the_acl(self):
         topics = [t for t, _ in mqtt.discovery("x")] + list(mqtt.payloads({}).keys())
-        topics += [mqtt.STATUS, mqtt.AUTOPILOT_SET, mqtt.REQUESTS_SET]
+        topics += [mqtt.STATUS, mqtt.AUTOPILOT_SET, mqtt.REQUESTS_SET, mqtt.CLEAR_PRESS]
         for cfg in (json.loads(p) for _, p in mqtt.discovery("x")):
             topics += [v for k, v in cfg.items() if k.endswith("_topic")]
         for t in topics:
@@ -41,7 +41,13 @@ class Mqtt(unittest.TestCase):
         self.assertEqual(names["studio841_jukebox_autopilot"], "Autopilot")
         self.assertEqual(names["studio841_jukebox_requests"], "Requests")
         self.assertEqual(names["studio841_jukebox_ran_out"], "Ran out of songs")
-        self.assertEqual(len(names), 8)
+        self.assertEqual(names["studio841_jukebox_clear_skipped"], "Clear skipped songs")
+        self.assertEqual(len(names), 9)
+
+    def test_the_button_has_no_state(self):
+        cfg = {json.loads(p)["unique_id"]: json.loads(p) for _, p in mqtt.discovery("x")}["studio841_jukebox_clear_skipped"]
+        self.assertNotIn("state_topic", cfg)
+        self.assertEqual((cfg["command_topic"], cfg["payload_press"]), (mqtt.CLEAR_PRESS, "PRESS"))
 
     def test_ran_out_is_a_problem_sensor_with_the_reason(self):
         cfg = {json.loads(p)["unique_id"]: json.loads(p) for _, p in mqtt.discovery("x")}["studio841_jukebox_ran_out"]

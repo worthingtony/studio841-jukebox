@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.4 - 2026-11-29
+- **"Clear skipped songs" button in HA** (Tony: "clear them"). It takes the unplayed songs above
+  the one playing out of the Automix list, bottom up, reading the list back after each.
+  - Songs that already played stay, and the song playing and everything after it are never
+    touched.
+  - It does nothing unless a song is audibly playing.
+  - On 2026-11-29 there were 30, 25 of them from a source VirtualDJ couldn't stream.
+
 ## 0.7.3 - 2026-11-29
 - **The artist gap holds while songs are queued.** Right after 0.7.2's restart only Lisa
   Stansfield's search had come back, and autopilot added her three times in a row (19:18). While 2
