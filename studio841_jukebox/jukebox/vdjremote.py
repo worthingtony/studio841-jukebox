@@ -327,6 +327,11 @@ class VdjRemote:
         m = re.search(r"<folder\w+ [^>]*>", xml)
         return xml_children(xml), (m.group(0)[:200] if m else xml[:120])
 
+    def drop(self, folder, song, position=0):
+        """Drop `song` into another folder, e.g. GeniusDJ's (geniusdj:), which then suggests songs
+        that go with it. No read-back: the caller reads the folder."""
+        self._send(T_FOLDER_UPDATE, filedrop_body(song, position, folder))
+
     def add_to_automix(self, song, position, timeout=5):
         """Drop `song` (a dict from folder()) into the Automix list at `position`, then read back.
         Returns the new list. Raises if the song isn't at that position afterwards."""

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.7.1 - 2026-11-29
+- **For you leads with what DJs play next.** 15 s after each song starts, the app reads VirtualDJ's
+  **LiveFeedback**, which sits inside GeniusDJ. Per the manual, VirtualDJ fills it by itself for
+  the song playing, from what other DJs played right after it. Read-only.
+  - If LiveFeedback has nothing playable, the app **drops the song playing onto GeniusDJ** and
+    reads its suggestions (Tony: "seed geniusdj"). That's a write to GeniusDJ's folder, not
+    Automix. The new `genius_seed` option (on) controls it.
+  - 0.6.3's watch found that GeniusDJ alone doesn't follow the song.
+  - Only songs VirtualDJ can play are offered (Apple Music ids, local files), and no live
+    versions. The wider pool fills the rest of the tab.
+- **Stranded songs, by kind.** On 2026-11-29 at 18:54, 26 unplayed songs sat above the one
+  playing, with remove-played on. Automix seems to skip some entries. The warning and status page
+  now say what kind they are (Apple Music, iDJPool, ...) and name the first few.
+- The probe lists what's inside GeniusDJ, to find the LiveFeedback folder.
+
 ## 0.7.0 - 2026-11-29
 - **Tabs on the request page** (Tony: "genius and charts could move into tabs").
   - **For you**, the default: songs that go well with what's playing.

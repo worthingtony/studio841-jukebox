@@ -79,6 +79,9 @@ class ListVdj:
             raise self.found
         return list(self.found)
 
+    def drop(self, folder, song, position=0):
+        self.drops = getattr(self, "drops", []) + [(folder, song["path"])]
+
     def add_to_automix(self, song, position):
         self.adds.append((song["path"], position))
         self.added.append(dict(song))
@@ -566,42 +569,81 @@ class Charts(unittest.TestCase):
         self.assertEqual(pick.song["path"], "netsearch://ap1")
 
 
-class GeniusWatch(unittest.TestCase):
-    """Read-only: does GeniusDJ follow the song playing by itself? Read it at each song change."""
+class GeniusSuggestions(unittest.TestCase):
+    """For you's first source, at each song change:
+    - LiveFeedback (inside GeniusDJ): VirtualDJ fills it by itself a few seconds after a song starts
+      playing, from what other DJs played next (manual; Tony pointed at it, 2026-11-29). Read-only.
+    - If it gives nothing playable: GeniusDJ, seeded with the song playing (Tony: "seed geniusdj";
+      0.6.3 found it doesn't follow the song by itself). That's a drop into GeniusDJ's folder."""
+    LF = [{"path": "netsearch://ap30", "artist": "Erasure", "title": "A Little Respect"},
+          {"path": "search://Yazoo Only You", "artist": "Yazoo", "title": "Only You"}]
+    GENIUS = [{"path": "netsearch://ap20", "artist": "George Michael", "title": "Monkey"},
+              {"path": "netsearch://ap21", "artist": "Madonna", "title": "Vogue"}]
 
-    def jb(self, answers):
+    def jb(self, lf, genius=None, **opts):
+        answers = {"geniusdj:/livefeedback": lf, "geniusdj:": genius if genius is not None else self.GENIUS}
+
         class Vdj(ListVdj):
             def folder(self, path, **kw):
                 self.searches.append(path)
-                return answers.pop(0)
-        vdj = Vdj([])
-        jb = jukebox(vdj, [])
-        jb.status["folders"] = {"genius": {"path": "geniusdj:", "songs": 6}}
+                if isinstance(answers[path], Exception):
+                    raise answers[path]
+                return answers[path]
+        vdj = Vdj([s("now", "Pet Shop Boys")])
+        jb = jukebox(vdj, [], requests=True, **opts)
+        jb.status["folders"] = {"genius": {"path": "geniusdj:"}, "livefeedback": {"path": "geniusdj:/livefeedback"}}
         return jb, vdj
 
-    def test_reads_at_each_song_change_and_says_whether_it_moved(self):
-        a = [{"path": "g1", "artist": "A", "title": "One"}]
-        b = [{"path": "g2", "artist": "B", "title": "Two"}]
-        jb, vdj = self.jb([a, a, b])
-        with mock.patch.object(main.log, "info") as info:
-            jb.watch_genius([s("song1")])
-            jb.watch_genius([s("song1")])   # same song: no read
-            jb.watch_genius([s("song2")])
-            jb.watch_genius([s("song3")])
-        self.assertEqual(vdj.searches, ["geniusdj:"] * 3)
-        self.assertEqual([w["changed"] for w in jb.status["genius_watch"]], [None, False, True])
-        self.assertEqual(jb.status["genius_watch"][-1]["first"], ["B - Two"])
-        self.assertEqual(info.call_count, 3)
-
-    def test_nothing_without_a_genius_folder_or_after_an_error(self):
-        jb, vdj = self.jb([])
-        jb.status["folders"] = {"root": []}
-        jb.watch_genius([s("song1")])
-        self.assertEqual(vdj.searches, [])
-        jb.status["folders"] = {"genius": {"path": "geniusdj:"}}
+    def run_song(self, jb, vdj, at=1000):
         with mock.patch.object(main.log, "info"):
-            jb.watch_genius([s("song2")])  # answers is empty: pop raises, logged, not raised
-        self.assertEqual(vdj.searches, ["geniusdj:"])
+            jb.genius(vdj.automix(), at)                                # the song starts: wait
+            jb.genius(vdj.automix(), at + main.LIVEFEEDBACK_DELAY)      # then read once
+            jb.genius(vdj.automix(), at + main.LIVEFEEDBACK_DELAY + 30)  # not again for this song
+
+    def test_livefeedback_first_read_only(self):
+        jb, vdj = self.jb(self.LF)
+        self.run_song(jb, vdj)
+        self.assertEqual(vdj.searches, ["geniusdj:/livefeedback"])
+        self.assertFalse(getattr(vdj, "drops", []))
+        self.assertEqual([x["path"] for x in jb.genius_songs], ["netsearch://ap30"])  # playable only
+        self.assertEqual(jb.status["genius_watch"][-1]["source"], "LiveFeedback")
+
+    def test_seeds_geniusdj_when_livefeedback_has_nothing(self):
+        jb, vdj = self.jb([])
+        self.run_song(jb, vdj)
+        self.assertEqual(vdj.drops, [("geniusdj:", "now")])
+        self.assertEqual(vdj.searches, ["geniusdj:/livefeedback", "geniusdj:"])
+        self.assertEqual([x["path"] for x in jb.genius_songs], ["netsearch://ap20", "netsearch://ap21"])
+
+    def test_seeding_off_reads_geniusdj_as_it_is(self):
+        jb, vdj = self.jb([], genius_seed=False)
+        self.run_song(jb, vdj)
+        self.assertFalse(getattr(vdj, "drops", []))
+        self.assertEqual(vdj.searches, ["geniusdj:/livefeedback", "geniusdj:"])
+
+    def test_an_error_is_logged_not_raised(self):
+        jb, vdj = self.jb(TimeoutError("no listing"), genius=TimeoutError("no listing"))
+        self.run_song(jb, vdj)
+        self.assertEqual(jb.genius_songs, [])
+
+    def test_for_you_lists_them_first_then_the_wider_pool(self):
+        jb, vdj = self.jb(self.LF)
+        jb.wider["x"] = (time.time(), [s("w1", "Kim Wilde")])
+        self.run_song(jb, vdj)
+        jb.suggest(vdj.automix(), time.time())
+        self.assertEqual([x["path"] for x in jb.book.suggested.values()], ["netsearch://ap30", "w1"])
+
+
+class Stranded(unittest.TestCase):
+    def test_says_what_kind_of_songs_are_stranded(self):
+        automix = [{"path": "netsearch://idj5", "artist": "A", "title": "One"}, {"path": "netsearch://ap6", "artist": "B", "title": "Two"},
+                   s("now")]
+        jb = jukebox(ListVdj(automix), [])
+        jb.decks = {"1": {"loaded": True, "audible": True, "path": "now"}}
+        with mock.patch.object(main.log, "warning") as warn:
+            jb.ahead(automix)
+        self.assertEqual(jb.status["stranded"], {"kinds": {"netsearch://idj": 1, "netsearch://ap": 1}, "first": ["A - One", "B - Two"]})
+        self.assertIn("netsearch://idj 1", warn.call_args[0][0] % warn.call_args[0][1:])
 
 
 class FolderProbe(unittest.TestCase):

@@ -26,7 +26,7 @@ DEFAULTS = {"remote_name": "Studio 841 Jukebox", "remote_port": 4250, "status_po
             "max_per_name": 2, "max_guest_picks": 10,
             # Guests may search any song (Apple's catalogue), not only the catalogue playlist
             "open_search": True, "search_country": "US",
-            "autopilot_artists": True, "quick_mixes": False,
+            "autopilot_artists": True, "quick_mixes": False, "genius_seed": True,
             # Mosquitto publishes 1883 on the host, and the app shares the host's network
             "mqtt_host": "127.0.0.1", "mqtt_port": 1883}
 
@@ -53,6 +53,8 @@ CHARTS_EVERY, CHARTS_STALE, CHARTS_MAX = 30, 2 * 3600, 40
 # After a start, autopilot waits this long for the artist searches before it repeats a song,
 # as long as 2 or more songs are still queued (0.6.1 repeated one at once, 2026-11-29)
 WIDER_GRACE = 180
+# LiveFeedback fills a few seconds after a song starts playing (VirtualDJ manual): read it then
+LIVEFEEDBACK_DELAY = 15
 # Folder-request flags the probe tries for the root's subfolders (folder() sends 1: songs)
 PROBE_FLAGS = (0, 2, 3)
 
@@ -74,6 +76,7 @@ class Jukebox:
                        "ran_out": None,  # autopilot had nothing new: "repeating" or "empty"
                        "skipped": 0,     # unplayed Automix entries above the song playing: stranded (see ahead())
                        "played_above": 0,  # played entries above it (VirtualDJ kept them in the list)
+                       "stranded": None,  # what kind of songs are stranded: {kinds, first}
                        "pool": 0,        # songs autopilot can choose from: catalogue + wider
                        "folders": None,  # VirtualDJ's root folders and GeniusDJ, from probe_folders()
                        "genius_watch": [],  # GeniusDJ's contents at the last song changes (watch_genius())
@@ -87,7 +90,8 @@ class Jukebox:
         self.probed = False                # the read-only folder probe runs once per run
         self.started = time.time()
         self.charts, self.charts_at = {}, 0  # chart name -> (time read, [songs]); last read time
-        self.genius_for, self.genius_last = None, None  # the song playing at the last GeniusDJ read, and what it held
+        self.genius_for, self.genius_last, self.genius_due = None, None, None
+        self.genius_songs = []  # LiveFeedback's or GeniusDJ's playable suggestions for the song playing  # the song playing at the last GeniusDJ read, and what it held
         self.mqtt = None      # MqttBridge, when there is an MQTT login
         self.wake = threading.Event()  # a guest picked: tick now, not in 3 s
         source = sources.AppleSearch(opts["search_country"]) if opts["open_search"] else None
@@ -210,37 +214,60 @@ class Jukebox:
             searched = self.refresh_wider(now)
         if self.opts["requests"] and not searched:  # one slow read per tick at most
             self.refresh_charts(now)
+        self.probe_folders()
+        self.genius(automix, now)
         if self.opts["requests"]:
             self.suggest(automix, now)
-        self.probe_folders()
-        self.watch_genius(automix)
 
-    def watch_genius(self, automix):
-        """Read-only experiment: at each song change, what does GeniusDJ hold, and did it change?
-        If it follows the song playing by itself, the app can use it with no writes; if it only
-        holds what someone last dropped on it, seeding it is a write (Tony's OK first)."""
-        genius = ((self.status.get("folders") or {}).get("genius") or {}).get("path")
+    def genius(self, automix, now):
+        """For you's first source, read LIVEFEEDBACK_DELAY s after each song starts:
+        - LiveFeedback (inside GeniusDJ): VirtualDJ fills it by itself for the song playing on the
+          master deck, from what other DJs played next. Read-only. (Tony pointed at it, 2026-11-29.)
+        - If it gives nothing playable: GeniusDJ, after dropping the song playing onto it (Tony's
+          OK, 2026-11-29: "seed geniusdj"; the genius_seed option). 0.6.3 found GeniusDJ doesn't
+          follow the song by itself."""
+        folders = self.status.get("folders") or {}
+        genius = (folders.get("genius") or {}).get("path")
+        lf = (folders.get("livefeedback") or {}).get("path")
         ahead = planner.where(automix, self.decks)[0]
         playing = ahead[0] if ahead else None
         path = (playing or {}).get("path")
-        if not genius or not path or path == self.genius_for:
+        if not (genius or lf) or not path:
             return
-        self.genius_for = path
+        if path != self.genius_for:  # a new song: give LiveFeedback time to fill
+            self.genius_for, self.genius_due = path, now + LIVEFEEDBACK_DELAY
+            return
+        if self.genius_due is None or now < self.genius_due:
+            return
+        self.genius_due = None  # once per song
+        held, source, seeded = [], None, False
+        usable = lambda ss: [s for s in ss if self.playable(s) and not self.hidden(s) and s.get("path") != path]
         try:
-            held = self.vdj.folder(genius, timeout=3, settle=0.5)
+            if lf:
+                held, source = self.vdj.folder(lf, timeout=6, settle=1.0), "LiveFeedback"
+            if not usable(held) and genius:
+                if self.opts["genius_seed"]:
+                    self.vdj.drop(genius, playing)
+                    seeded = True
+                # GeniusDJ asks online sources, so its answer can come in waves: wait for it to settle
+                held, source = self.vdj.folder(genius, timeout=8, settle=1.5), "GeniusDJ"
         except Exception as e:
-            log.info("GeniusDJ read at a song change didn't finish: %s", e)
+            log.info("%s at a song change didn't finish: %s", source or "LiveFeedback", e)
+            self.genius_songs = []
             return
+        self.genius_songs = usable(held)
         paths = tuple(s.get("path") for s in held)
         changed = None if self.genius_last is None else paths != self.genius_last
         self.genius_last = paths
         first = [f"{s.get('artist')} - {s.get('title')}" for s in held[:3]]
         entry = {"at": time.strftime("%H:%M:%S"), "playing": f"{playing.get('artist')} - {playing.get('title')}",
-                 "songs": len(held), "changed": changed, "first": first}
+                 "source": source, "songs": len(held), "playable": len(self.genius_songs), "seeded": seeded,
+                 "changed": changed, "first": first}
         with self.lock:
             self.status["genius_watch"] = (self.status["genius_watch"] + [entry])[-10:]
-        log.info("GeniusDJ at a song change (playing %s): %d songs, %s; e.g. %s", entry["playing"], len(held),
-                 {None: "first read", True: "CHANGED since the last song", False: "same as the last song"}[changed],
+        log.info("%s for %s%s: %d songs, %d playable, %s; e.g. %s", source, entry["playing"],
+                 " (seeded)" if seeded else "", len(held), len(self.genius_songs),
+                 {None: "first read", True: "changed since the last song", False: "same as the last song"}[changed],
                  "; ".join(first) or "-")
 
     def probe_folders(self):
@@ -266,6 +293,7 @@ class Jukebox:
             note = "no GeniusDJ folder at the root"
             if genius:
                 subs, _ = self.vdj.children(genius["path"], flag=info["flag"])
+                self.note_livefeedback(info, subs)
                 held = self.vdj.folder(genius["path"], timeout=3, settle=0.5)
                 info["genius"] = {"path": genius["path"], "songs": len(held), "subfolders": len(subs)}
                 note = f"GeniusDJ at {genius['path']!r} holds {len(held)} songs and {len(subs)} subfolders"
@@ -293,13 +321,22 @@ class Jukebox:
                 g = next((x for x in subs if "genius" in f"{x.get('name')}{x.get('path')}".lower()), None)
                 if g and "genius" not in info:
                     held = self.vdj.folder(g["path"], timeout=3, settle=0.5)
-                    info["genius"] = {"path": g["path"], "songs": len(held)}
-                    log.info("GeniusDJ is %r in %s, holding %d songs", g["path"], c.get("name"), len(held))
+                    gsubs, _ = self.vdj.children(g["path"], flag=info.get("flag", 0))
+                    info["genius"] = {"path": g["path"], "songs": len(held), "subfolders": len(gsubs)}
+                    log.info("GeniusDJ is %r in %s, holding %d songs; inside: %s", g["path"], c.get("name"), len(held),
+                             ", ".join(f"{x.get('name')} ({x.get('path')})" for x in gsubs) or "nothing")
+                    self.note_livefeedback(info, gsubs)
         except Exception as e:
             info["error"] = str(e)
             log.info("VirtualDJ folder probe didn't finish: %s", e)
         with self.lock:
             self.status["folders"] = info
+
+    @staticmethod
+    def note_livefeedback(info, subs):
+        lf = next((x for x in subs if "live" in f"{x.get('name')}{x.get('path')}".lower()), None)
+        if lf:
+            info["livefeedback"] = {"path": lf["path"]}
 
     def suggest(self, automix, now):
         """The request page's "Goes well with what's playing": wider songs (the catalogue has its
@@ -308,14 +345,17 @@ class Jukebox:
         playing = ahead[0] if ahead else None
         # again when the song changes or the pool grows (after a restart the artist searches arrive
         # one every 30 s; 0.6.0 kept its first 2 suggestions for 5 minutes)
-        key = ((playing or {}).get("path"), len(self.pool()))
+        key = ((playing or {}).get("path"), len(self.pool()), tuple(s["path"] for s in self.genius_songs))
         if key == self.suggest_for and now - self.suggest_at < SUGGEST_STALE and self.book.suggested:
             return
         self.suggest_for, self.suggest_at = key, now
-        _, fresh, *_ = self.candidates(automix, now)
+        _, fresh, _, exclude, keys = self.candidates(automix, now)
         cat = {s["path"] for s in self.catalogue}
-        ranked = sorted((s for s in fresh if s["path"] not in cat),
-                        key=lambda s: flow.score(playing, s) if playing else 0.5, reverse=True)
+        # GeniusDJ's suggestions first (what DJs play with this song), in its order; then the
+        # wider pool by flow
+        genius = [s for s in self.genius_songs if s["path"] not in exclude and planner.song_key(s) not in keys]
+        ranked = genius + sorted((s for s in fresh if s["path"] not in cat),
+                                 key=lambda s: flow.score(playing, s) if playing else 0.5, reverse=True)
         out, per, seen = [], {}, set()
         for s in ranked:
             a, k = planner.main_artist(s.get("artist")).casefold(), planner.song_key(s)
@@ -425,14 +465,20 @@ class Jukebox:
         # (2026-11-29 18:14: entry 21 of 27). Played = VirtualDJ's own lastplay, not the app's record.
         since = time.time() - self.opts["history_hours"] * 3600
         played = sum(1 for s in automix[:cur] if float(s.get("lastplay") or 0) >= since)
-        stranded = cur - played
+        stranded_songs = [s for s in automix[:cur] if float(s.get("lastplay") or 0) < since]
+        stranded = len(stranded_songs)
+        # what kind they are: 2026-11-29 18:54 had 26 stranded with remove-played on, so Automix
+        # seems to skip some entries (unplayable sources?) and leave them above
+        kinds = collections.Counter(self.kind(s.get("path")) for s in stranded_songs)
+        info = {"kinds": dict(kinds), "first": [f"{s.get('artist')} - {s.get('title')}" for s in stranded_songs[:5]]} \
+            if stranded else None
         with self.lock:
             before = self.status["skipped"]
-            self.status.update(skipped=stranded, played_above=played)
+            self.status.update(skipped=stranded, played_above=played, stranded=info)
         if stranded and stranded != before:
-            log.warning("Automix is playing song %d of %d in its list; %d above it haven't played and won't. "
+            log.warning("Automix is playing song %d of %d in its list; %d above it haven't played and won't (%s). "
                         "Double-click the top unplayed song in VirtualDJ to start from there.",
-                        cur + 1, len(automix), stranded)
+                        cur + 1, len(automix), stranded, ", ".join(f"{k} {v}" for k, v in kinds.most_common()))
         elif before and not stranded:
             log.info("No unplayed songs above the one playing")
         return ahead
@@ -538,7 +584,8 @@ if(s.mqtt_acl)h+=`<p class="${s.mqtt_acl.reads=='ok'?'ok':'bad'}">MQTT access li
 if(s.skipped)h+=`<p class="bad">Automix is part-way down its list: ${s.skipped} unplayed songs above the one playing won't play. Double-click the top unplayed song in VirtualDJ to start from there. The list below starts at the song playing.</p>`;
 if(s.played_above)h+=`<p>${s.played_above} played songs are still above the one playing in VirtualDJ's Automix list.</p>`;
 if(s.folders)h+=`<p>VirtualDJ folders: ${s.folders.error?e(s.folders.error):(s.folders.root||[]).map(f=>e(f[0])+' ('+e(f[1])+')').join(', ')}${s.folders.genius?' · GeniusDJ holds '+s.folders.genius.songs+' songs':''}</p>`;
-if((s.genius_watch||[]).length)h+='<h2>GeniusDJ at song changes</h2><table>'+s.genius_watch.map(g=>`<tr><td>${e(g.at)}</td><td>${e(g.playing)}</td><td>${g.songs} songs</td><td>${g.changed==null?'first read':g.changed?'changed':'same'}</td><td>${e((g.first||[]).join('; '))}</td></tr>`).join('')+'</table>';
+if((s.genius_watch||[]).length)h+='<h2>For you: LiveFeedback / GeniusDJ at song changes</h2><table>'+s.genius_watch.map(g=>`<tr><td>${e(g.at)}</td><td>${e(g.playing)}</td><td>${e(g.source)}${g.seeded?' (seeded)':''}</td><td>${g.songs} songs, ${g.playable} playable</td><td>${g.changed==null?'first read':g.changed?'changed':'same'}</td><td>${e((g.first||[]).join('; '))}</td></tr>`).join('')+'</table>';
+if(s.stranded)h+=`<p>Stranded: ${Object.entries(s.stranded.kinds).map(([k,v])=>e(k)+' '+v).join(', ')}; e.g. ${e(s.stranded.first.join('; '))}</p>`;
 if(s.last_error)h+=`<p class="bad">${e(s.last_error)}</p>`;
 h+='<h2>Decks</h2><table>';for(const[d,v]of Object.entries(s.decks||{}))h+=`<tr><td>${d}${v.audible?' ▶':''}</td><td>${v.loaded?e(v.artist)+' - '+e(v.title):'empty'}</td><td>${v.loaded&&v.pos!=null?Math.round(v.pos*100)+'%':''}</td><td>${v.bpm?Math.round(v.bpm)+' BPM':''}</td></tr>`;
 h+=`</table><h2>Automix ${s.automix_on==null?'':s.automix_on?'(on)':'(off)'} · ${s.automix_count} songs</h2><table>`;(s.automix||[]).forEach((x,i)=>h+=`<tr><td>${i}</td><td>${e(x.artist)} - ${e(x.title)}</td><td>${(s.picked_by||{})[x.path]?'for '+e(s.picked_by[x.path]):''}</td></tr>`);
