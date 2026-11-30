@@ -106,6 +106,15 @@ class Submit(unittest.TestCase):
         b.update([song("p1"), song("x")], {}, connected=True, automix_on=True)
         self.assertIsNone(b.submit(sid("p4"), "Ann")[1])
 
+    def test_a_phone_has_its_own_cap(self):
+        # 0.3.0 left this out ("every LAN device is a kiosk"); phones on the jukebox Wi-Fi need it
+        b = book(max_per_name=5, max_per_phone=2)
+        self.assertIsNone(b.submit(sid("p1"), "Ann", device="192.168.23.10")[1])
+        self.assertIsNone(b.submit(sid("p2"), "Bob", device="192.168.23.10")[1])  # another name, same phone
+        self.assertEqual(b.submit(sid("p3"), "Cat", device="192.168.23.10")[1], "device")
+        self.assertIsNone(b.submit(sid("p3"), "Cat", device="192.168.23.11")[1])
+        self.assertIsNone(b.submit(sid("p4"), "Dee")[1])                           # the kiosk: no per-device cap
+
     def test_kiosk_wide_cap(self):
         b = book(max_guest_picks=2)
         b.submit(sid("p1"), "Ann")

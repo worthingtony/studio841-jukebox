@@ -7,12 +7,13 @@ CAT = [{"path": "netsearch://p1", "artist": "Cameo", "title": "Candy", "length":
 
 
 class Page(unittest.TestCase):
-    def serve(self, networks="127.0.0.0/8", wait=2):
+    def serve(self, networks="127.0.0.0/8", wait=2, phones="", qr=None):
         self.book = guests.RequestBook()
         self.book.set_catalogue(CAT)
         self.book.set_open(True)
         self.book.update([{"path": "now", "artist": "A", "title": "B"}], {}, connected=True, automix_on=True)
-        handler = requestpage.make_handler(self.book, requestpage.parse_networks(networks), wait=wait)
+        handler = requestpage.make_handler(self.book, requestpage.parse_networks(networks), wait=wait,
+                                           phones=requestpage.parse_networks(phones), qr=qr)
         self.srv = requestpage.RequestServer(("127.0.0.1", 0), handler)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.addCleanup(self.srv.server_close)
@@ -172,6 +173,24 @@ class Page(unittest.TestCase):
         held.close()
         threading.Event().wait(0.3)
         self.assertEqual(self.request("GET", "/api/state")[0].status, 200)  # the slot came back
+
+    def test_qr_page_for_the_house_lan_only(self):
+        self.serve(qr=("Studio 841 Jukebox", "secret-pass", ""))
+        r, body = self.request("GET", "/qr")
+        self.assertEqual(r.status, 200)
+        self.assertIn(b"Studio 841 Jukebox", body)
+        self.assertIn(b"http://127.0.0.1:", body)  # the page address, from the Host it was opened with
+        self.assertNotIn(b"secret-pass", body)
+        self.assertFalse(json.loads(self.request("GET", "/api/state")[1])["phone"])
+
+    def test_phones_get_no_qr_page_and_their_own_cap(self):
+        self.serve(phones="127.0.0.0/8", qr=("Studio 841 Jukebox", "secret-pass", ""))
+        self.assertEqual(self.request("GET", "/qr")[0].status, 404)
+        self.assertTrue(json.loads(self.request("GET", "/api/state")[1])["phone"])
+        self.book.max_per_phone = 1
+        r, body = self.pick(guests.song_id("netsearch://p1"), "Ann")  # placed by no loop: pending after wait
+        r, body = self.pick(guests.song_id("netsearch://p2"), "Bob")
+        self.assertEqual((r.status, json.loads(body)["error"]), (409, "device"))
 
     def test_parse_networks(self):
         nets = requestpage.parse_networks("172.16.0.0/24, 192.168.22.0/24")

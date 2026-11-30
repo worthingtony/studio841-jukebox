@@ -24,6 +24,10 @@ DEFAULTS = {"remote_name": "Studio 841 Jukebox", "remote_port": 4250, "status_po
             # The request page: its own port on the host, open to these networks only
             "requests": False, "request_port": 8842, "request_networks": "172.16.0.0/24",
             "max_per_name": 2, "max_guest_picks": 10,
+            # Party guests' phones (the "Studio 841 Jukebox" Wi-Fi, VLAN 1923; homelab jukebox/APPLY.md 2):
+            # a cap per phone, and the /qr page (only for the house LAN: QR 1 holds the Wi-Fi password)
+            "phone_networks": "192.168.23.0/24", "max_per_phone": 2,
+            "jukebox_wifi_ssid": "", "jukebox_wifi_password": "", "request_url": "",
             # Guests may search any song (Apple's catalogue), not only the catalogue playlist
             "open_search": True, "search_country": "US",
             "autopilot_artists": True, "quick_mixes": False, "genius_seed": True, "artist_gap": 10,
@@ -103,7 +107,7 @@ class Jukebox:
         self.clear_asked = False        # HA's "Clear skipped songs" button was pressed
         source = sources.AppleSearch(opts["search_country"]) if opts["open_search"] else None
         self.book = guests.RequestBook(opts["max_per_name"], opts["max_guest_picks"], on_submit=self.wake.set,
-                                       source=source, hide=self.hidden)
+                                       source=source, hide=self.hidden, max_per_phone=opts["max_per_phone"])
         self.book.set_open(opts["requests"])
 
     def changed(self):
@@ -700,11 +704,14 @@ def start_request_page(jb, opts):
     from . import requestpage
     try:
         networks = requestpage.parse_networks(opts["request_networks"])
+        phones = requestpage.parse_networks(opts["phone_networks"])
     except ValueError as e:
-        log.error("request_networks: %s - no request page", e)
+        log.error("request_networks / phone_networks: %s - no request page", e)
         return None
+    qr = (opts["jukebox_wifi_ssid"], opts["jukebox_wifi_password"], opts["request_url"])
     try:
-        srv = requestpage.RequestServer(("0.0.0.0", opts["request_port"]), requestpage.make_handler(jb.book, networks))
+        srv = requestpage.RequestServer(("0.0.0.0", opts["request_port"]),
+                                        requestpage.make_handler(jb.book, networks, phones=phones, qr=qr))
     except OSError as e:  # port taken: the jukebox carries on without guest picks
         log.error("request page on :%d: %s - no request page", opts["request_port"], e)
         return None

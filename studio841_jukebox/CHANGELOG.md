@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.8.0 - 2026-11-29
+- **Phones.** Party guests join a "Studio 841 Jukebox" Wi-Fi (`phone_networks`, VLAN 1923 by
+  default; homelab `jukebox/APPLY.md` step 2).
+  - Each phone may have `max_per_phone` (2) songs waiting, so one phone can't take every slot by
+    inventing names.
+  - Phones remember the guest's name. The kiosk on the house LAN still asks every time and has
+    no per-device cap.
+- **The `/qr` page**, for a card or the TV:
+  - QR 1 joins the jukebox Wi-Fi, with its password inside (`jukebox_wifi_ssid`,
+    `jukebox_wifi_password`).
+  - QR 2 opens the request page (`request_url`, or the address `/qr` was opened with).
+  - A Wi-Fi QR can't open a page, so it takes two.
+  - Only the house LAN gets `/qr`, since it carries the Wi-Fi password. The password is never
+    printed as text.
+- New dependency: `segno` 1.6.6 (QR codes, pure Python).
+
 ## 0.7.4 - 2026-11-29
 - **"Clear skipped songs" button in HA** (Tony: "clear them"). It takes the unplayed songs above
   the one playing out of the Automix list, bottom up, reading the list back after each.

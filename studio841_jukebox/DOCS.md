@@ -54,6 +54,12 @@ What guests can do:
   waiting in all; a song already queued can't be picked again until it plays.
 - They see where their song landed and roughly when it plays, plus the queue with names.
 
+**Phones** (party guests): they join the "Studio 841 Jukebox" Wi-Fi from a QR code and open the
+page from a second one. Both are on `http://<the Pi>:8842/qr`, which only the house LAN can open,
+because it carries the Wi-Fi password. Set **jukebox_wifi_ssid** and **jukebox_wifi_password**,
+and add the jukebox Wi-Fi's subnet to **request_networks**. Phones on **phone_networks** may have
+**max_per_phone** songs waiting each, and they remember the guest's name.
+
 Nothing a guest types reaches VirtualDJ: their words go to Apple's search, they pick by id, and
 the page never shows a library path.
 

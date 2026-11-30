@@ -36,6 +36,7 @@ MESSAGES = {  # what the page says; the codes are the API
     "full": "The queue is full. Try again in a few minutes.",
     "busy": "Lots of picks right now. Try again in a minute.",
     "failed": "That one couldn't be added. Try another.",
+    "device": "This phone has songs waiting already. Pick again once one plays.",
 }
 
 
@@ -92,18 +93,19 @@ def wait_seconds(automix, index, now_pos):
 
 
 class Pick:
-    def __init__(self, song, name, at):
-        self.song, self.name, self.key, self.at = song, name, name_key(name), at
+    def __init__(self, song, name, at, device=None):
+        self.song, self.name, self.key, self.at, self.device = song, name, name_key(name), at, device
         self.done = threading.Event()
         self.result = None
 
 
 class RequestBook:
     def __init__(self, max_per_name=2, max_guest_picks=10, rate=RATE, on_submit=lambda: None, source=None,
-                 hide=planner.hidden):
+                 hide=planner.hidden, max_per_phone=2):
         self.max_per_name, self.max_guest_picks, self.rate = max_per_name, max_guest_picks, rate
         self.on_submit, self.source = on_submit, source  # source: sources.AppleSearch, or None
         self.hide = hide  # song -> True for versions never offered (live; quick mixes unless allowed)
+        self.max_per_phone = max_per_phone  # songs waiting per phone (the kiosk has no such cap)
         self.lock = threading.Lock()
         self.open = False
         self.songs = {}                  # id -> song
@@ -177,7 +179,7 @@ class RequestBook:
             if pick in self.pending:
                 self.pending.remove(pick)
             path = pick.song["path"]
-            self.picked[path] = (pick.key, pick.name)
+            self.picked[path] = (pick.key, pick.name, pick.device)
             index = next((i for i, s in enumerate(self.automix) if s.get("path") == path), None)
             pos = now_position(self.automix, decks)
         result = {"ok": True, "position": index, "wait": wait_seconds(self.automix, index, pos) if index else 0}
@@ -192,12 +194,12 @@ class RequestBook:
     def guest_of(self):
         """path -> name key, for planner.insert_position."""
         with self.lock:
-            return {p: k for p, (k, _) in self.picked.items()}
+            return {p: v[0] for p, v in self.picked.items()}
 
     def names(self):
         """path -> the name shown, for the admin status page and HA."""
         with self.lock:
-            return {p: n for p, (_, n) in self.picked.items()}
+            return {p: v[1] for p, v in self.picked.items()}
 
     @staticmethod
     def _finish(pick, result):
@@ -212,7 +214,7 @@ class RequestBook:
             return "off"
         return None
 
-    def submit(self, sid, raw_name, now=None):
+    def submit(self, sid, raw_name, now=None, device=None):
         """(Pick, None), or (None, error code)."""
         now = time.time() if now is None else now
         with self.lock:
@@ -233,13 +235,18 @@ class RequestBook:
                 return None, "limit"
             if len(waiting) >= self.max_guest_picks:
                 return None, "full"
+            if device is not None:  # a phone: its own cap, so one phone can't take every slot by inventing names
+                mine = [p for p in self.pending if p.device == device]
+                mine += [s for s in self.automix[1:] if self.picked.get(s.get("path"), (None, None, None))[2] == device]
+                if len(mine) >= self.max_per_phone:
+                    return None, "device"
             limit, window = self.rate
             while self.accepted and self.accepted[0] <= now - window:
                 self.accepted.popleft()
             if len(self.accepted) >= limit:
                 return None, "busy"
             self.accepted.append(now)
-            pick = Pick(song, name, now)
+            pick = Pick(song, name, now, device)
             self.pending.append(pick)
         self.on_submit()
         return pick, None
@@ -293,7 +300,7 @@ class RequestBook:
 
         def entry(s):
             return {"artist": s.get("artist") or "", "title": s.get("title") or "",
-                    "name": picked.get(s.get("path"), (None, None))[1]}
+                    "name": picked.get(s.get("path"), (None, None, None))[1]}
         # The top of the list is only playing while Automix runs: with it off, the page showed
         # "Playing now: Kim Wilde" in silence (2026-11-29)
         now = entry(automix[0]) if automix and connected and playing else None

@@ -12,7 +12,7 @@ caching, and no library paths (songs go by opaque id).
 """
 import ipaddress, json, logging, socketserver, threading, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from . import guests
+from . import guests, qrcards
 
 log = logging.getLogger(__name__)
 
@@ -54,7 +54,10 @@ def allowed(ip, networks):
     return any(addr in n for n in networks)
 
 
-def make_handler(book, networks, wait=PICK_WAIT):
+def make_handler(book, networks, wait=PICK_WAIT, phones=(), qr=None):
+    """phones: networks whose clients are phones (each gets its own cap, and remembers the
+    guest's name); the rest are kiosks. qr: (ssid, password, url) for the /qr page, which only
+    non-phone clients get, since QR 1 holds the Wi-Fi password."""
     class Handler(BaseHTTPRequestHandler):
         server_version, sys_version = "jukebox", ""
         timeout = 10  # a client that stalls mid-request doesn't hold a thread for long
@@ -73,6 +76,9 @@ def make_handler(book, networks, wait=PICK_WAIT):
         def refuse(self, status):
             self.send(status, {"ok": False, "error": status})
 
+        def phone(self):
+            return allowed(self.client_address[0], phones)
+
         def permitted(self):
             if allowed(self.client_address[0], networks) and local_host(self.headers.get("Host")):
                 return True
@@ -90,7 +96,11 @@ def make_handler(book, networks, wait=PICK_WAIT):
             elif path == "/app.css":
                 self.send(200, STYLE.encode(), "text/css; charset=utf-8")
             elif path == "/api/state":
-                self.send(200, book.state())
+                self.send(200, dict(book.state(), phone=self.phone()))
+            elif path == "/qr" and not self.phone():
+                ssid, password, url = qr or ("", "", "")
+                url = url or f"http://{self.headers.get('Host')}/"
+                self.send(200, qrcards.page(ssid, password, url).encode(), "text/html; charset=utf-8")
             elif path == "/api/songs":
                 self.send(200, book.songs_view())
             elif path == "/api/charts":
@@ -125,7 +135,8 @@ def make_handler(book, networks, wait=PICK_WAIT):
                 return self.refuse(400)
             if not isinstance(data, dict):
                 return self.refuse(400)
-            pick, err = book.submit(data.get("song"), data.get("name"))
+            pick, err = book.submit(data.get("song"), data.get("name"),
+                                    device=self.client_address[0] if self.phone() else None)
             if err:
                 return self.send(STATUS_FOR.get(err, 409), {"ok": False, "error": err, "message": guests.MESSAGES[err]})
             if not pick.done.wait(wait):
@@ -248,7 +259,10 @@ SCRIPT = r"""'use strict';
 const $ = id => document.getElementById(id);
 let songs = [], picking = null, closeTimer = null, idleTimer = null;
 let found = [], openSearch = false, searching = false, busy = false, lastQ = '', searchTimer = null;
-let suggested = [], charts = [], tab = null, chartIdx = 0;
+let suggested = [], charts = [], tab = null, chartIdx = 0, isPhone = false;
+const NAME_KEY = 'jukebox-name';  // phones remember the guest's name; the kiosk never does
+function savedName() { try { return isPhone ? (localStorage.getItem(NAME_KEY) || '') : ''; } catch (e) { return ''; } }
+function saveName(n) { try { if (isPhone) localStorage.setItem(NAME_KEY, n); } catch (e) { } }
 const CLOSED = {closed: 'Requests are closed right now.', off: 'The jukebox is off right now.'};
 const ORD = ['', 'next', 'second', 'third', 'fourth', 'fifth'];
 
@@ -341,6 +355,7 @@ async function runSearch(q) {
 }
 
 function renderState(st) {
+  isPhone = !!st.phone;
   if (st.search !== openSearch) {
     openSearch = !!st.search;
     $('hint').textContent = openSearch ? 'Search for any song, or tap one below.' : 'Tap a song to add it to the queue.';
@@ -384,7 +399,7 @@ function open(s) {
   picking = s;
   $('sheet-title').textContent = s.title;
   $('sheet-artist').textContent = s.artist;
-  $('name').value = '';
+  $('name').value = savedName();
   $('err').hidden = true;
   $('ask').hidden = false;
   $('done').hidden = true;
@@ -425,6 +440,7 @@ $('ask').addEventListener('submit', async e => {
     body = {ok: false, message: 'The jukebox didn\'t answer. Try again.'};
   }
   const what = picking.title + ' by ' + picking.artist;
+  if (body.ok) saveName(name);
   if (body.ok && body.pending) finished('Added', what + ' will be in the queue in a moment, ' + name + '.');
   else if (body.ok) finished('#' + body.position,
     (body.position === 1 ? 'Up next' : 'It plays ' + (ORD[body.position] || '#' + body.position)) + ', ' + about(body.wait) + '. ' + what + ', for ' + name + '.');
@@ -523,6 +539,16 @@ button, input { font: inherit; color: inherit; }
 .chip { min-height: 44px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--line);
         background: var(--strip); font-size: 16px; cursor: pointer; }
 .chip[aria-pressed="true"] { border-color: var(--amber); color: var(--amber); }
+
+/* The /qr page: two codes side by side, for a card or the TV */
+.qr-body { padding: 32px 24px; text-align: center; }
+.qr-cards { display: flex; flex-wrap: wrap; justify-content: center; gap: 28px; margin-top: 24px; }
+.qr-card { margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px 18px 14px; }
+.qr-card svg { display: block; width: 280px; height: 280px; border-radius: 6px; }
+.qr-step { font: 700 28px/1 var(--cond); color: var(--amber); margin: 0 0 12px; }
+.qr-title { display: block; font: 700 24px/1.2 var(--cond); margin-top: 12px; }
+.qr-sub { display: block; color: var(--muted); font-size: 15px; margin-top: 4px; }
+.qr-missing { color: var(--rose); width: 280px; }
 
 .rail-h { font: 600 15px/1.2 var(--body); color: var(--muted); margin: 0 0 10px; }
 .rail-h + * { margin-bottom: 28px; }
