@@ -100,6 +100,7 @@ class Jukebox:
         self.last_playing = None  # the song playing at the last GeniusDJ read, and what it held
         self.mqtt = None      # MqttBridge, when there is an MQTT login
         self.wake = threading.Event()  # a guest picked: tick now, not in 3 s
+        self.clear_asked = False        # HA's "Clear skipped songs" button was pressed
         source = sources.AppleSearch(opts["search_country"]) if opts["open_search"] else None
         self.book = guests.RequestBook(opts["max_per_name"], opts["max_guest_picks"], on_submit=self.wake.set,
                                        source=source, hide=self.hidden)
@@ -129,6 +130,35 @@ class Jukebox:
         with self.lock:
             self.opts["requests"] = self.status["requests"] = on
         self.changed()
+
+    def request_clear(self):
+        """From HA's "Clear skipped songs" button; the loop does it (VirtualDJ I/O stays there)."""
+        log.info("clear skipped songs (from HA)")
+        self.clear_asked = True
+        self.wake.set()
+
+    def clear_skipped(self, automix):
+        """Take the unplayed songs above the one playing out of the Automix list, bottom up so the
+        positions above don't shift. Only when asked, and only with a song audibly playing."""
+        if not self.clear_asked:
+            return automix
+        self.clear_asked = False
+        ahead, offset, cur = planner.where(automix, self.decks)
+        if not any(d.get("audible") for d in self.decks.values()) or cur <= 0:
+            log.info("clear skipped songs: nothing to clear (no song playing part-way down the list)")
+            return automix
+        since = time.time() - self.opts["history_hours"] * 3600
+        targets = [(i, s) for i, s in enumerate(automix[:cur]) if float(s.get("lastplay") or 0) < since]
+        removed = 0
+        for i, s in reversed(targets):
+            try:
+                automix = self.vdj.remove_from_automix(s, i)
+                removed += 1
+            except Exception as e:
+                self.error(f"clearing {s.get('artist')} - {s.get('title')}", e)
+                break
+        log.info("clear skipped songs: took %d of %d out of the Automix list", removed, len(targets))
+        return automix
 
     def set_ran_out(self, value, short=0):
         with self.lock:
@@ -202,7 +232,7 @@ class Jukebox:
             self.catalogue, self.catalogue_at = self.vdj.folder(self.opts["catalogue"]), now
             self.book.set_catalogue(self.catalogue)
         self.decks = decks
-        automix = self.vdj.automix()
+        automix = self.clear_skipped(self.vdj.automix())
         automix_on = self.vdj.values.get(ids.get("automix_on"))
         log.debug("tick: catalogue %d, automix %d", len(self.catalogue), len(automix))
         self.note_playing(self.ahead(automix))
@@ -706,7 +736,7 @@ def main(argv=sys.argv[1:]):
     start_request_page(jb, opts)
     if opts.get("mqtt_username"):
         from .mqtt import MqttBridge
-        jb.mqtt = MqttBridge(opts, __version__, jb.set_autopilot, jb.set_acl, jb.set_requests)
+        jb.mqtt = MqttBridge(opts, __version__, jb.set_autopilot, jb.set_acl, jb.set_requests, jb.request_clear)
     else:
         log.info("no mqtt_username: no HA entities")
     try:

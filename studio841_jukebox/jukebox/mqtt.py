@@ -24,6 +24,7 @@ NOW = f"{BASE}/now"                 # now playing's attributes
 QUEUE = f"{BASE}/queue"             # the queue's attributes
 AUTOPILOT_SET = f"{BASE}/autopilot/set"
 REQUESTS_SET = f"{BASE}/requests/set"
+CLEAR_PRESS = f"{BASE}/clear_skipped/press"  # button: take the skipped songs out of Automix
 HA_STATUS = "homeassistant/status"  # HA's birth message: publish discovery again
 MAX_STATE = 255                     # HA's limit for a sensor state
 
@@ -52,6 +53,7 @@ def discovery(version):
     def entity(component, oid, name, **extra):
         cfg = {"name": name, "unique_id": f"{NODE}_{oid}", "device": device,
                "availability_topic": STATUS, "state_topic": STATE, **extra}
+        cfg = {k: v for k, v in cfg.items() if v is not None}  # a button has no state
         return f"homeassistant/{component}/{NODE}/{oid}/config", json.dumps(cfg)
 
     return [
@@ -73,6 +75,9 @@ def discovery(version):
         entity("switch", "requests", "Requests", icon="mdi:account-music",
                command_topic=REQUESTS_SET, payload_on="ON", payload_off="OFF",
                value_template="{{ 'ON' if value_json.requests else 'OFF' }}"),
+        # Takes the unplayed songs above the one playing out of the Automix list (Tony, 2026-11-29)
+        entity("button", "clear_skipped", "Clear skipped songs", icon="mdi:playlist-remove",
+               command_topic=CLEAR_PRESS, payload_press="PRESS", state_topic=None, value_template=None),
         # On while autopilot has nothing new to add: "repeating" (songs come round again within
         # history_hours) or "empty" (every song is queued already, so nothing can be added)
         entity("binary_sensor", "ran_out", "Ran out of songs", device_class="problem",
@@ -122,9 +127,10 @@ def switch_command(payload):
 class MqttBridge:
     """Connects in the background and reconnects on its own. publish() sends only what changed."""
 
-    def __init__(self, opts, version, on_autopilot, on_acl=lambda result: None, on_requests=lambda on: None):
+    def __init__(self, opts, version, on_autopilot, on_acl=lambda result: None, on_requests=lambda on: None,
+                 on_clear=lambda: None):
         import paho.mqtt.client as mqtt  # here, so the tests don't need paho
-        self.version, self.on_acl = version, on_acl
+        self.version, self.on_acl, self.on_clear = version, on_acl, on_clear
         self.switches = {AUTOPILOT_SET: on_autopilot, REQUESTS_SET: on_requests}
         self.sent, self.lock = {}, threading.Lock()
         self.checking, self.outside = False, []
@@ -144,7 +150,7 @@ class MqttBridge:
             log.warning("MQTT login refused: %s", reason)
             return
         log.info("MQTT connected")
-        client.subscribe([(AUTOPILOT_SET, 0), (REQUESTS_SET, 0), (HA_STATUS, 0)])
+        client.subscribe([(AUTOPILOT_SET, 0), (REQUESTS_SET, 0), (CLEAR_PRESS, 0), (HA_STATUS, 0)])
         self._start_acl_check()
         self._announce()
         with self.lock:
@@ -194,6 +200,8 @@ class MqttBridge:
             return
         if msg.topic == HA_STATUS and msg.payload == b"online":
             self._announce()
+        elif msg.topic == CLEAR_PRESS and msg.payload.strip().upper() == b"PRESS":
+            self.on_clear()
         elif msg.topic in self.switches:
             on = switch_command(msg.payload)
             if on is not None:

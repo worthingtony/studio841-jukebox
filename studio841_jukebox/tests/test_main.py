@@ -79,6 +79,12 @@ class ListVdj:
             raise self.found
         return list(self.found)
 
+    def remove_from_automix(self, song, position):
+        assert self.list[position]["path"] == song["path"], (position, song["path"])
+        self.list.pop(position)
+        self.removed = getattr(self, "removed", []) + [song["path"]]
+        return list(self.list)
+
     def drop(self, folder, song, position=0):
         self.drops = getattr(self, "drops", []) + [(folder, song["path"])]
 
@@ -457,6 +463,34 @@ class ArtistVariety(unittest.TestCase):
         for i in range(main.MAX_ARTISTS + 5):
             jb.genius_artists[f"a{i}"] = f"A{i}"
         self.assertEqual(len(jb.artists()), main.MAX_ARTISTS)
+
+
+class ClearSkipped(unittest.TestCase):
+    """Tony, 2026-11-29: "clear them" - the 30 unplayed songs stuck above the one playing (25 from a
+    source VirtualDJ can't stream). HA's "Clear skipped songs" button takes them out of Automix."""
+
+    def test_takes_out_only_unplayed_songs_above_the_one_playing(self):
+        now = time.time()
+        automix = [s("va1"), s("played", lastplay=str(now - 300)), s("va2"), s("now"), s("next")]
+        vdj = ListVdj(automix)
+        jb = jukebox(vdj, [])
+        jb.decks = {"1": {"loaded": True, "audible": True, "path": "now"}}
+        jb.request_clear()
+        with mock.patch.object(main.log, "info"), mock.patch.object(main.log, "warning"):
+            left = jb.clear_skipped(vdj.automix())
+        self.assertEqual(vdj.removed, ["va2", "va1"])  # bottom up, so positions above don't shift
+        self.assertEqual([x["path"] for x in left], ["played", "now", "next"])
+
+    def test_only_when_asked_and_never_without_a_song_playing(self):
+        vdj = ListVdj([s("a"), s("now")])
+        jb = jukebox(vdj, [])
+        jb.decks = {"1": {"loaded": True, "audible": True, "path": "now"}}
+        self.assertEqual(len(jb.clear_skipped(vdj.automix())), 2)  # not asked
+        jb.decks = {}
+        jb.request_clear()
+        with mock.patch.object(main.log, "info"):
+            self.assertEqual(len(jb.clear_skipped(vdj.automix())), 2)  # nothing audible: no idea where Automix is
+        self.assertFalse(getattr(vdj, "removed", []))
 
 
 class StrictArtistGap(unittest.TestCase):

@@ -1,7 +1,7 @@
 FROM python:3.12-alpine
 
 LABEL \
-    io.hass.version="0.7.3" \
+    io.hass.version="0.7.4" \
     io.hass.type="addon" \
     io.hass.arch="aarch64|amd64"
 
