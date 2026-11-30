@@ -96,6 +96,10 @@ class Planner(unittest.TestCase):
         fb = planner.next_fallback(last, only, set(), top=1, avoid_artists={"cameo"})
         self.assertEqual(fb["path"], "c1")  # spacing gives way rather than leave a gap
 
+    def test_featured_versions_count_as_the_same_artist(self):
+        automix = [{"artist": "Pet Shop Boys feat. Years & Years"}]
+        self.assertEqual(planner.recent_artists(automix, 3), {"pet shop boys"})
+
     def test_recent_artists(self):
         automix = [{"artist": "A"}, {"artist": "b "}, {}, {"artist": "C"}]
         self.assertEqual(planner.recent_artists(automix, 3), {"b", "c"})

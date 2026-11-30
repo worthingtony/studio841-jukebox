@@ -427,6 +427,38 @@ class QuickMixOption(unittest.TestCase):
             self.assertEqual(len(jb.book.songs_view()), len(want))
 
 
+class ArtistVariety(unittest.TestCase):
+    """Tony, 2026-11-29: "way too many songs from the same artist in automix". Autopilot keeps an
+    artist out for `artist_gap` songs (10), counting songs that already played and left the list
+    (remove-played), and LiveFeedback/GeniusDJ bring in other artists."""
+
+    def test_the_gap_counts_songs_that_already_played(self):
+        vdj = ListVdj([s("now", "Cameo"), s("q1", "Madonna")])
+        jb = jukebox(vdj, [s("psb2", "Pet Shop Boys"), s("abba", "ABBA")], autopilot=True, runway=2, history_hours=0)
+        for artist in ("Pet Shop Boys", "Kim Wilde"):  # played earlier, gone from the list
+            jb.history.append({"artist": artist})
+        with mock.patch.object(main.log, "info"), mock.patch.object(main.log, "warning"):
+            jb.top_up(vdj.automix(), time.time())
+        self.assertEqual([p for p, _ in vdj.adds], ["abba"])
+
+    def test_history_records_each_song_once(self):
+        jb = jukebox(ListVdj([]), [])
+        jb.note_playing([s("a", "A")])
+        jb.note_playing([s("a", "A")])
+        jb.note_playing([s("b", "B")])
+        self.assertEqual([h["artist"] for h in jb.history], ["A", "B"])
+
+    def test_geniusdj_songs_join_the_pool_and_their_artists_get_searched(self):
+        jb = jukebox(ListVdj([]), [s("c1", "Cameo")])
+        jb.genius_songs = [{"path": "netsearch://ap30", "artist": "Erasure", "title": "A Little Respect"}]
+        jb.note_genius_artists()
+        self.assertIn("netsearch://ap30", {x["path"] for x in jb.pool()})
+        self.assertEqual(list(jb.artists().values()), ["Cameo", "Erasure"])
+        for i in range(main.MAX_ARTISTS + 5):
+            jb.genius_artists[f"a{i}"] = f"A{i}"
+        self.assertEqual(len(jb.artists()), main.MAX_ARTISTS)
+
+
 class StartupGrace(unittest.TestCase):
     """After a restart the artist searches take a few minutes; 0.6.1 added a repeat at once
     (Paul Lekakis, 16:43:18) while 2+ songs were still queued. Now it waits for them."""
