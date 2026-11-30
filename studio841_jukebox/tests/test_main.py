@@ -497,6 +497,75 @@ class Suggested(unittest.TestCase):
         self.assertEqual(list(x["path"] for x in jb.book.suggested.values()), ["w2"])
 
 
+class AboveThePlayingSong(unittest.TestCase):
+    """2026-11-29 18:14: Automix played entry 21 of 27. Songs above the one playing are either
+    stranded (they'll never play) or already played (VirtualDJ kept them). Only stranded ones
+    are a problem, and the warning says which."""
+
+    def test_played_songs_above_are_not_called_stranded(self):
+        now = time.time()
+        automix = [s("a", lastplay=str(now - 300)), s("b", lastplay=str(now - 120)), s("c"), s("now"), s("next")]
+        jb = jukebox(ListVdj(automix), [])
+        jb.decks = {"1": {"loaded": True, "audible": True, "path": "now"}}
+        with mock.patch.object(main.log, "warning") as warn, mock.patch.object(main.log, "info"):
+            jb.ahead(automix)
+        self.assertEqual((jb.status["skipped"], jb.status["played_above"]), (1, 2))  # only c is stranded
+        self.assertIn("1 above it", warn.call_args[0][0] % warn.call_args[0][1:])
+
+    def test_all_played_above_is_no_warning(self):
+        now = time.time()
+        automix = [s("a", lastplay=str(now - 300)), s("now")]
+        jb = jukebox(ListVdj(automix), [])
+        jb.decks = {"1": {"loaded": True, "audible": True, "path": "now"}}
+        with mock.patch.object(main.log, "warning") as warn, mock.patch.object(main.log, "info"):
+            jb.ahead(automix)
+        warn.assert_not_called()
+        self.assertEqual((jb.status["skipped"], jb.status["played_above"]), (0, 1))
+
+
+class Charts(unittest.TestCase):
+    """The request page's Charts tab: VirtualDJ's chart lists, read one at a time (read-only),
+    offering only songs the jukebox can play (Apple Music ids, local files)."""
+    LISTS = [["iTunes Charts", "charts:/iTunes Charts"], ["Spotify Charts", "charts:/Spotify Charts"]]
+
+    def jb(self, answers):
+        class Vdj(ListVdj):
+            def folder(self, path, **kw):
+                self.searches.append(path)
+                return answers[path]
+        vdj = Vdj([])
+        jb = jukebox(vdj, [], requests=True)
+        jb.status["folders"] = {"charts": {"path": "charts:", "lists": self.LISTS}}
+        return jb, vdj
+
+    def test_one_chart_at_a_time_and_only_playable_songs(self):
+        itunes = [{"path": "netsearch://ap1", "artist": "A", "title": "One"},
+                  {"path": "search://B Two", "artist": "B", "title": "Two"},
+                  {"path": "netsearch://sp9", "artist": "C", "title": "Three"},
+                  {"path": "netsearch://ap4", "artist": "D", "title": "Four (Live at Wembley)"}]
+        jb, vdj = self.jb({"charts:/iTunes Charts": itunes, "charts:/Spotify Charts": []})
+        with mock.patch.object(main.log, "info") as info:
+            jb.refresh_charts(1000)
+            jb.refresh_charts(1001)
+            jb.refresh_charts(1000 + main.CHARTS_EVERY)
+        self.assertEqual(vdj.searches, ["charts:/iTunes Charts", "charts:/Spotify Charts"])
+        view = jb.book.charts_view()
+        self.assertEqual([(c["name"], [x["title"] for x in c["songs"]]) for c in view], [("iTunes Charts", ["One"])])
+        self.assertNotIn("netsearch", str(view))
+        logged = " ".join(c[0][0] % c[0][1:] for c in info.call_args_list)
+        self.assertIn("netsearch://sp 1", logged)  # what was left out, by kind, so we learn the sources
+
+    def test_a_chart_song_can_be_picked(self):
+        jb, vdj = self.jb({"charts:/iTunes Charts": [{"path": "netsearch://ap1", "artist": "A", "title": "One"}],
+                           "charts:/Spotify Charts": []})
+        jb.book.update([s("now")], {}, connected=True, automix_on=True)
+        with mock.patch.object(main.log, "info"):
+            jb.refresh_charts(1000)
+        pick, err = jb.book.submit(jb.book.charts_view()[0]["songs"][0]["id"], "Ann")
+        self.assertIsNone(err)
+        self.assertEqual(pick.song["path"], "netsearch://ap1")
+
+
 class GeniusWatch(unittest.TestCase):
     """Read-only: does GeniusDJ follow the song playing by itself? Read it at each song change."""
 

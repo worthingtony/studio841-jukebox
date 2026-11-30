@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.7.0 - 2026-11-29
+- **Tabs on the request page** (Tony: "genius and charts could move into tabs").
+  - **For you**, the default: songs that go well with what's playing.
+  - **Charts:** VirtualDJ's chart lists (iTunes, Beatport, Shazam and so on), one chip per chart.
+  - **Party list.**
+  - Typing a search hides the tabs until the box is cleared. A kiosk left alone for 90 s goes
+    back to the default tab.
+- **Charts are read through the Remote, read-only:** one chart every 30 s, each again after 2
+  hours, up to 40 songs each. The tab offers only songs the jukebox knows VirtualDJ can play:
+  Apple Music ids and local files. The log counts what was left out, by kind (other streaming
+  ids, unresolved `search://` entries, live versions), so we learn which charts are usable.
+- **Songs above the one playing are split into played and stranded.** At 18:14 Automix was
+  playing entry 21 of 27. Songs above it with a recent `lastplay` from VirtualDJ have played and
+  are fine; only unplayed ones get the warning. The status page shows both.
+
 ## 0.6.3 - 2026-11-29
 - **Read-only GeniusDJ watch.** 0.6.2's probe found GeniusDJ under Ideas (`geniusdj:`), holding
   6 songs. Now, at each song change, the app reads it and logs how many songs it holds, whether

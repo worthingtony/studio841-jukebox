@@ -114,6 +114,7 @@ class RequestBook:
         self.accepted = collections.deque()
         self.suggested = collections.OrderedDict()  # id -> song: "Goes well with what's playing"
         self.known = collections.OrderedDict()      # id -> song: every recent suggestion, so a tap on an old card still works
+        self.charts = collections.OrderedDict()     # chart name -> OrderedDict(id -> song)
 
     # --- from the service loop and HA ---
     def set_open(self, on):
@@ -143,6 +144,22 @@ class RequestBook:
             self.known.update(self.suggested)
             while len(self.known) > 300:
                 self.known.popitem(last=False)
+
+    def set_charts(self, charts):
+        with self.lock:
+            self.charts = collections.OrderedDict(
+                (name, collections.OrderedDict((song_id(s["path"]), s) for s in songs if s.get("path")))
+                for name, songs in charts.items())
+            for songs in self.charts.values():
+                self.known.update(songs)
+            while len(self.known) > 1000:
+                self.known.popitem(last=False)
+
+    def charts_view(self):
+        with self.lock:
+            return [{"name": name, "songs": [{"id": i, "artist": s.get("artist") or "", "title": s.get("title") or "",
+                                              "queued": self._queued(s)} for i, s in songs.items()]}
+                    for name, songs in self.charts.items() if songs]
 
     def suggestions_view(self):
         with self.lock:

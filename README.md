@@ -23,7 +23,9 @@ decisions and the protocol evidence live in
 | 0.4.2 | Log wording |
 | 0.5.0 | **Autopilot picks beyond the catalogue:** more songs by its artists and guests' artists, by flow; requests play sooner (flow moves a pick 1 slot at most) |
 | 0.6.0 | Request page suggests songs that go well with what's playing; read-only probe for VirtualDJ's GeniusDJ folder |
-| next | TV page, phones on the guest Wi-Fi (homelab#98), GeniusDJ for autopilot and suggestions |
+| 0.6.1-0.6.3 | One suggestion per song; no live versions; `quick_mixes` option; read-only GeniusDJ watch |
+| 0.7.0 | Request page tabs: For you, Charts (VirtualDJ's chart lists), Party list |
+| next | GeniusDJ for "For you" (needs seeding), TV page, phones on the guest Wi-Fi (homelab#98) |
 
 ## Install
 Settings → Apps → App store → ⋮ → Repositories → add `https://github.com/worthingtony/studio841-jukebox`,
