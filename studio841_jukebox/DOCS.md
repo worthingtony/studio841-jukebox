@@ -18,6 +18,9 @@ Drives VirtualDJ's Automix from Home Assistant by posing as a **VirtualDJ Remote
   - **In VirtualDJ, turn off "only search online catalogs when there are no local results"**
     (Settings → Options), and limit online search to catalogs you subscribe to. Otherwise a
     search for an artist in your catalogue finds only your own copy.
+- **genius_seed** - on by default. The For you tab leads with VirtualDJ's LiveFeedback (what DJs
+  play after the song playing). When that has nothing playable, the app drops the song playing
+  onto GeniusDJ and lists GeniusDJ's suggestions. Off: GeniusDJ is read as it is.
 - **quick_mixes** - off by default: DJ-pool short edits ("Quick Mix", "Quick Hit", "Short Edit")
   are left out of autopilot, suggestions, the party list and search. Live versions are always
   left out.
