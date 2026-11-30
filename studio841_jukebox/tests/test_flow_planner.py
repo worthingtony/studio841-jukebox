@@ -100,6 +100,11 @@ class Planner(unittest.TestCase):
         automix = [{"artist": "Pet Shop Boys feat. Years & Years"}]
         self.assertEqual(planner.recent_artists(automix, 3), {"pet shop boys"})
 
+    def test_strict_spacing_returns_nothing_rather_than_an_artist_again(self):
+        cat = [dict(song("c1", 128, 4), artist="Cameo")]
+        self.assertIsNone(planner.next_fallback(None, cat, set(), avoid_artists={"cameo"}, strict=True))
+        self.assertEqual(planner.next_fallback(None, cat, set(), avoid_artists={"cameo"})["path"], "c1")
+
     def test_recent_artists(self):
         automix = [{"artist": "A"}, {"artist": "b "}, {}, {"artist": "C"}]
         self.assertEqual(planner.recent_artists(automix, 3), {"b", "c"})

@@ -582,7 +582,14 @@ class Jukebox:
         # no artist again within artist_gap songs: what played (it left the list) and what's queued
         avoid = planner.recent_artists(list(self.history) + ahead, self.opts["artist_gap"])
         favour = {s["path"] for s in self.catalogue}
-        song = planner.next_fallback(last, pool, exclude, avoid_artists=avoid, favour=favour, exclude_keys=keys)
+        # While 2+ songs are queued, keep the artist gap strictly: 0.7.2 added Lisa Stansfield three
+        # times in a row (19:18) right after a restart, when only her search had come back. Wait
+        # for the queue to move or another search to land; with fewer queued, the gap gives way.
+        strict = len(ahead) - 1 >= 2
+        song = planner.next_fallback(last, pool, exclude, avoid_artists=avoid, favour=favour, exclude_keys=keys,
+                                     strict=strict)
+        if song is None and fresh and strict:
+            return
         ran_out = None
         if song is None:  # everything played lately: repeat rather than let the music stop
             if (self.opts["autopilot_artists"] and now - self.started < WIDER_GRACE
