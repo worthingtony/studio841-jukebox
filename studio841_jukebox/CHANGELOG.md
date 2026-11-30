@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.3 - 2026-11-29
+- **The artist gap holds while songs are queued.** Right after 0.7.2's restart only Lisa
+  Stansfield's search had come back, and autopilot added her three times in a row (19:18). While 2
+  or more songs are queued it now waits for the queue to move or another artist's search to land.
+  With fewer queued the gap gives way, so the music never stops.
+
 ## 0.7.2 - 2026-11-29
 - **Far fewer songs from the same artist** (Tony: "way too many songs from the same artist in
   automix").

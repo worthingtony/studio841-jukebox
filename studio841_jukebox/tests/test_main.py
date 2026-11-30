@@ -459,6 +459,27 @@ class ArtistVariety(unittest.TestCase):
         self.assertEqual(len(jb.artists()), main.MAX_ARTISTS)
 
 
+class StrictArtistGap(unittest.TestCase):
+    """2026-11-29 19:18: right after a restart only Lisa Stansfield's search had come back, and
+    autopilot added her three times in a row. While 2+ songs are queued it now waits instead."""
+    LISA = [s(f"lisa{i}", "Lisa Stansfield") for i in range(3)]
+
+    def run_with(self, queued):
+        vdj = ListVdj([s("now", "Stacey Q")] + [s(f"q{i}", f"Q{i}") for i in range(queued)])
+        jb = jukebox(vdj, [], autopilot=True, runway=6, history_hours=0)
+        jb.wider["lisa"] = (time.time(), self.LISA)
+        jb.history.append({"artist": "Lisa Stansfield"})
+        with mock.patch.object(main.log, "info"), mock.patch.object(main.log, "warning"):
+            jb.top_up(vdj.automix(), time.time())
+        return [p for p, _ in vdj.adds]
+
+    def test_waits_while_songs_are_queued(self):
+        self.assertEqual(self.run_with(3), [])
+
+    def test_gives_way_when_the_queue_is_nearly_empty(self):
+        self.assertEqual(len(self.run_with(1)), 1)
+
+
 class OnlyPlayable(unittest.TestCase):
     def test_autopilot_adds_only_songs_virtualdj_can_play(self):
         vdj = ListVdj([s("now")])

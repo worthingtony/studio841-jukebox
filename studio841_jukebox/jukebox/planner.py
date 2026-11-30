@@ -175,14 +175,15 @@ def first_free(automix, decks):
     return 1
 
 
-def next_fallback(last, catalogue, exclude, rng=random, top=3, avoid_artists=(), favour=(), exclude_keys=()):
+def next_fallback(last, catalogue, exclude, rng=random, top=3, avoid_artists=(), favour=(), exclude_keys=(), strict=False):
     """A song that flows well from `last`, not in `exclude` (paths queued or played recently) nor
     another version of one (`exclude_keys`). Picks among the best `top` so the night doesn't run
     on rails; songs in `favour` (the curated catalogue) get a small edge over wider picks. Skips
     artists in `avoid_artists` while anyone else is left; a small list would rather repeat an
     artist than leave a gap."""
     pool = [s for s in catalogue if s.get("path") not in exclude and song_key(s) not in exclude_keys]
-    pool = [s for s in pool if _artist(s) not in avoid_artists] or pool
+    spaced = [s for s in pool if _artist(s) not in avoid_artists]
+    pool = spaced if strict else (spaced or pool)  # strict: no song rather than an artist again
     if not pool:
         return None
     if last is None:
