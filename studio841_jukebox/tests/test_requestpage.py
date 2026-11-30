@@ -137,6 +137,13 @@ class Page(unittest.TestCase):
         self.assertEqual((r.status, [s["title"] for s in json.loads(body)]), (200, ["West End Girls"]))
         self.assertNotIn(b"netsearch", body)
 
+    def test_charts(self):
+        self.serve()
+        self.book.set_charts({"iTunes Charts": [{"path": "netsearch://ap1", "artist": "A", "title": "One"}], "Empty": []})
+        r, body = self.request("GET", "/api/charts")
+        self.assertEqual([c["name"] for c in json.loads(body)], ["iTunes Charts"])
+        self.assertNotIn(b"netsearch", body)
+
     def test_a_rebound_name_is_refused(self):
         self.serve()
         r, _ = self.request("GET", "/api/state", headers={"Host": "attacker.example.com"})

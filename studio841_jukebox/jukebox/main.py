@@ -10,7 +10,7 @@ and this loop places their picks (jukebox/guests.py holds the rules).
 
 Options come from /data/options.json (the HA app) or --options FILE.
 """
-import json, logging, os, signal, sys, threading, time
+import collections, json, logging, os, re, signal, sys, threading, time
 import socketserver
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import __version__, flow, guests, planner, sources
@@ -46,6 +46,10 @@ WIDER_EVERY, WIDER_STALE, WIDER_RETRY, WIDER_PER_ARTIST = 30, 6 * 3600, 600, 40
 # The request page's suggestions: this many, at most SUGGEST_PER_ARTIST by one artist, worked
 # out again when the song playing changes (or after SUGGEST_STALE seconds)
 SUGGEST_COUNT, SUGGEST_PER_ARTIST, SUGGEST_STALE = 12, 2, 300
+# The request page's Charts tab: VirtualDJ's chart lists (Ideas > Charts), one read per
+# CHARTS_EVERY seconds, each again after CHARTS_STALE, at most CHARTS_MAX songs per chart
+CHARTS_EVERY, CHARTS_STALE, CHARTS_MAX = 30, 2 * 3600, 40
+
 # After a start, autopilot waits this long for the artist searches before it repeats a song,
 # as long as 2 or more songs are still queued (0.6.1 repeated one at once, 2026-11-29)
 WIDER_GRACE = 180
@@ -68,7 +72,8 @@ class Jukebox:
                        "automix_on": None, "catalogue": 0, "autopilot": opts["autopilot"],
                        "requests": opts["requests"], "picked_by": {},
                        "ran_out": None,  # autopilot had nothing new: "repeating" or "empty"
-                       "skipped": 0,     # Automix list entries above the song playing (see ahead())
+                       "skipped": 0,     # unplayed Automix entries above the song playing: stranded (see ahead())
+                       "played_above": 0,  # played entries above it (VirtualDJ kept them in the list)
                        "pool": 0,        # songs autopilot can choose from: catalogue + wider
                        "folders": None,  # VirtualDJ's root folders and GeniusDJ, from probe_folders()
                        "genius_watch": [],  # GeniusDJ's contents at the last song changes (watch_genius())
@@ -81,6 +86,7 @@ class Jukebox:
         self.suggest_for, self.suggest_at = None, 0  # the song playing when suggestions were last worked out
         self.probed = False                # the read-only folder probe runs once per run
         self.started = time.time()
+        self.charts, self.charts_at = {}, 0  # chart name -> (time read, [songs]); last read time
         self.genius_for, self.genius_last = None, None  # the song playing at the last GeniusDJ read, and what it held
         self.mqtt = None      # MqttBridge, when there is an MQTT login
         self.wake = threading.Event()  # a guest picked: tick now, not in 3 s
@@ -199,8 +205,11 @@ class Jukebox:
         self.changed()
         if self.opts["autopilot"]:
             self.top_up(automix, now)
+        searched = False
         if self.opts["autopilot"] or self.opts["requests"]:
-            self.refresh_wider(now)
+            searched = self.refresh_wider(now)
+        if self.opts["requests"] and not searched:  # one slow read per tick at most
+            self.refresh_charts(now)
         if self.opts["requests"]:
             self.suggest(automix, now)
         self.probe_folders()
@@ -343,11 +352,12 @@ class Jukebox:
         return out
 
     def refresh_wider(self, now):
+        """One artist search when one is due. True if it asked VirtualDJ."""
         if not self.opts["autopilot_artists"] or now - self.wider_at < WIDER_EVERY:
-            return
+            return False
         due = [(k, a) for k, a in self.artists().items() if now - self.wider.get(k, (-WIDER_STALE, []))[0] >= WIDER_STALE]
         if not due:
-            return
+            return False
         key, artist = due[0]
         self.wider_at = now
         try:
@@ -355,10 +365,48 @@ class Jukebox:
         except Exception as e:
             log.info("autopilot: VirtualDJ's search for %r didn't answer (%s); trying again later", artist, e)
             self.wider[key] = (now - WIDER_STALE + WIDER_RETRY, self.wider.get(key, (0, []))[1])
-            return
+            return True
         songs = [s for s in found if planner.wider_ok(s, artist)][:WIDER_PER_ARTIST]
         self.wider[key] = (now, songs)
         log.info("autopilot: %d songs by %s from VirtualDJ's search", len(songs), artist)
+        return True
+
+    # --- charts (read-only) ---
+    @staticmethod
+    def kind(path):
+        """What sort of path, without the path itself: netsearch://ap, search://, local..."""
+        m = re.match(r"^(netsearch://[a-z]+|[a-z]+://)", path or "")
+        return m.group(1) if m else ("local" if (path or "").startswith("/") else (path or "").split(":")[0] + ":")
+
+    @staticmethod
+    def playable(song):
+        """Songs the jukebox knows VirtualDJ can play: Apple Music ids and local files. Other
+        streaming ids (Spotify, ...) and unresolved search:// entries are left out for now."""
+        path = song.get("path") or ""
+        return path.startswith("netsearch://ap") or path.startswith("/")
+
+    def refresh_charts(self, now):
+        lists = ((self.status.get("folders") or {}).get("charts") or {}).get("lists") or []
+        if not lists or now - self.charts_at < CHARTS_EVERY:
+            return
+        due = [(n, p) for n, p in lists if now - self.charts.get(n, (-CHARTS_STALE, []))[0] >= CHARTS_STALE]
+        if not due:
+            return
+        name, path = due[0]
+        self.charts_at = now
+        try:
+            found = self.vdj.folder(path, timeout=6, settle=1.0)
+        except Exception as e:
+            log.info("chart %s didn't answer (%s); trying again later", name, e)
+            self.charts[name] = (now - CHARTS_STALE + WIDER_RETRY, self.charts.get(name, (0, []))[1])
+            return
+        keep = [s for s in found if self.playable(s) and not self.hidden(s)][:CHARTS_MAX]
+        left = collections.Counter(self.kind(s.get("path")) if not self.playable(s) else "hidden"
+                                   for s in found if s not in keep)
+        self.charts[name] = (now, keep)
+        log.info("chart %s: %d songs, %d offered; left out: %s", name, len(found), len(keep),
+                 ", ".join(f"{k} {v}" for k, v in left.most_common()) or "none")
+        self.book.set_charts({n: ss for n, (_, ss) in self.charts.items()})
 
     def pool(self):
         """The catalogue, then the wider songs: what autopilot may choose from."""
@@ -373,13 +421,20 @@ class Jukebox:
         """The Automix list from the song playing on: what will actually play. Logs when Automix
         is part-way down its list, because the songs above it then never play."""
         ahead, _, cur = planner.where(automix, self.decks)
+        # Played songs above it are VirtualDJ keeping its history; unplayed ones are stranded
+        # (2026-11-29 18:14: entry 21 of 27). Played = VirtualDJ's own lastplay, not the app's record.
+        since = time.time() - self.opts["history_hours"] * 3600
+        played = sum(1 for s in automix[:cur] if float(s.get("lastplay") or 0) >= since)
+        stranded = cur - played
         with self.lock:
-            before, self.status["skipped"] = self.status["skipped"], cur
-        if cur and cur != before:
-            log.warning("Automix is playing song %d of %d in its list; the %d above it won't play. "
-                        "Double-click the top song in VirtualDJ to start from there.", cur + 1, len(automix), cur)
-        elif before and not cur:
-            log.info("Automix is playing from the top of its list again")
+            before = self.status["skipped"]
+            self.status.update(skipped=stranded, played_above=played)
+        if stranded and stranded != before:
+            log.warning("Automix is playing song %d of %d in its list; %d above it haven't played and won't. "
+                        "Double-click the top unplayed song in VirtualDJ to start from there.",
+                        cur + 1, len(automix), stranded)
+        elif before and not stranded:
+            log.info("No unplayed songs above the one playing")
         return ahead
 
     def place_picks(self, automix, decks, now):
@@ -480,7 +535,8 @@ async function load(){const s=await (await fetch('api/status')).json();const e=x
 let h=`<p class="${s.connected?'ok':'bad'}">${s.connected?'VirtualDJ connected':'VirtualDJ not connected'} · updated ${e(s.updated)} · autopilot ${s.autopilot?'on':'off'} · requests ${s.requests?'open':'closed'} · catalogue ${s.catalogue} songs · autopilot can choose from ${s.pool}</p>`;
 if(s.ran_out)h+=`<p class="bad">${s.ran_out=='repeating'?'Ran out of new songs: every catalogue song played in the last few hours, so autopilot is repeating the ones played longest ago.':'Ran out of songs: every catalogue song is queued already, so autopilot can add nothing.'} Add songs to the catalogue playlist.</p>`;
 if(s.mqtt_acl)h+=`<p class="${s.mqtt_acl.reads=='ok'?'ok':'bad'}">MQTT access list: ${s.mqtt_acl.reads=='ok'?'limited to its own topics':'OPEN, saw '+s.mqtt_acl.outside+' topics outside its own'} (checked ${e(s.mqtt_acl.at)}; retained probe ${e(s.mqtt_acl.probe)})</p>`;
-if(s.skipped)h+=`<p class="bad">Automix is playing song ${s.skipped+1} of its list: the ${s.skipped} above it won't play. Double-click the top song in VirtualDJ to start from there. The list below starts at the song playing.</p>`;
+if(s.skipped)h+=`<p class="bad">Automix is part-way down its list: ${s.skipped} unplayed songs above the one playing won't play. Double-click the top unplayed song in VirtualDJ to start from there. The list below starts at the song playing.</p>`;
+if(s.played_above)h+=`<p>${s.played_above} played songs are still above the one playing in VirtualDJ's Automix list.</p>`;
 if(s.folders)h+=`<p>VirtualDJ folders: ${s.folders.error?e(s.folders.error):(s.folders.root||[]).map(f=>e(f[0])+' ('+e(f[1])+')').join(', ')}${s.folders.genius?' · GeniusDJ holds '+s.folders.genius.songs+' songs':''}</p>`;
 if((s.genius_watch||[]).length)h+='<h2>GeniusDJ at song changes</h2><table>'+s.genius_watch.map(g=>`<tr><td>${e(g.at)}</td><td>${e(g.playing)}</td><td>${g.songs} songs</td><td>${g.changed==null?'first read':g.changed?'changed':'same'}</td><td>${e((g.first||[]).join('; '))}</td></tr>`).join('')+'</table>';
 if(s.last_error)h+=`<p class="bad">${e(s.last_error)}</p>`;

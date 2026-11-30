@@ -36,6 +36,9 @@ Guests pick songs on the **request page**, on the app's own port, not through HA
 2. **The kiosk:** an iPad on the house Wi-Fi, Safari on the page, locked with **Guided Access**
    (Settings → Accessibility). It asks a first name on every pick and clears itself after 90 s.
 
+The page has three tabs: **For you** (songs that go well with what's playing), **Charts**
+(VirtualDJ's chart lists, songs it can play) and **Party list**. Searching hides them.
+
 What guests can do:
 - Search for **any song** in Apple's catalogue (with **open_search** on), or pick from the
   **catalogue** playlist, under a first name. Explicit songs are allowed and nothing needs

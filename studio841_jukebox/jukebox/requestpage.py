@@ -93,6 +93,8 @@ def make_handler(book, networks, wait=PICK_WAIT):
                 self.send(200, book.state())
             elif path == "/api/songs":
                 self.send(200, book.songs_view())
+            elif path == "/api/charts":
+                self.send(200, book.charts_view())
             elif path == "/api/suggested":
                 self.send(200, book.suggestions_view())
             elif path == "/api/search":
@@ -186,8 +188,15 @@ PAGE = """<!doctype html>
       <input id="q" class="search" type="search" placeholder="Search artists and songs"
              autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Search artists and songs">
     </header>
-    <h2 id="sugg-h" class="list-h" hidden>Goes well with what's playing</h2>
+    <nav id="tabs" class="tabs" role="tablist" aria-label="Song lists">
+      <button type="button" role="tab" id="tab-foryou" data-tab="foryou">For you</button>
+      <button type="button" role="tab" id="tab-charts" data-tab="charts">Charts</button>
+      <button type="button" role="tab" id="tab-party" data-tab="party">Party list</button>
+    </nav>
+    <p id="tab-note" class="quiet tab-note" hidden></p>
+    <div id="chart-chips" class="chips" hidden></div>
     <ul id="sugg" class="strips" aria-label="Suggested songs"></ul>
+    <ul id="chart" class="strips" aria-label="Chart songs"></ul>
     <h2 id="list-h" class="list-h" hidden>From the party list</h2>
     <p id="none" class="none" hidden>No songs match that. Try an artist's name.</p>
     <ul id="songs" class="strips" aria-label="Songs"></ul>
@@ -239,7 +248,7 @@ SCRIPT = r"""'use strict';
 const $ = id => document.getElementById(id);
 let songs = [], picking = null, closeTimer = null, idleTimer = null;
 let found = [], openSearch = false, searching = false, busy = false, lastQ = '', searchTimer = null;
-let suggested = [];
+let suggested = [], charts = [], tab = null, chartIdx = 0;
 const CLOSED = {closed: 'Requests are closed right now.', off: 'The jukebox is off right now.'};
 const ORD = ['', 'next', 'second', 'third', 'fourth', 'fifth'];
 
@@ -269,26 +278,49 @@ function strip(s, cls) {
   return li;
 }
 
+// Tabs (Tony, 2026-11-29): For you, Charts, Party list. Typing a search hides them until cleared.
+function currentTab() {
+  const have = {foryou: suggested.length > 0, charts: charts.length > 0, party: true};
+  if (tab && have[tab]) return tab;
+  return have.foryou ? 'foryou' : 'party';
+}
 function renderSongs() {
   const raw = $('q').value.trim(), q = fold(raw);
   const shown = songs.filter(s => !q || fold(s.artist + ' ' + s.title).includes(q));
   const wide = openSearch && raw.length >= 2;
   const ids = new Set(shown.map(s => s.id));
   const more = wide ? found.filter(s => !ids.has(s.id)) : [];
-  const sugg = q ? [] : suggested.filter(s => !ids.has(s.id));
-  $('sugg').replaceChildren(...sugg.map(s => strip(s)));
-  $('sugg-h').hidden = sugg.length === 0;
-  $('songs').replaceChildren(...shown.map(s => strip(s)));
+  const t = q ? null : currentTab();
+  $('tabs').hidden = !!q;
+  $('tab-foryou').hidden = suggested.length === 0;
+  $('tab-charts').hidden = charts.length === 0;
+  for (const b of $('tabs').querySelectorAll('button')) b.setAttribute('aria-selected', String(b.dataset.tab === t));
+  const chart = charts[Math.min(chartIdx, charts.length - 1)];
+  $('chart-chips').hidden = t !== 'charts';
+  if (t === 'charts') $('chart-chips').replaceChildren(...charts.map((c, i) => {
+    const b = el('button', 'chip', c.name.replace(/ Charts$/, ''));
+    b.type = 'button';
+    b.setAttribute('aria-pressed', String(c === chart));
+    b.addEventListener('click', () => { chartIdx = i; renderSongs(); });
+    return b;
+  }));
+  $('tab-note').textContent = t === 'foryou' ? 'Songs that go well with what\'s playing.' : '';
+  $('tab-note').hidden = t !== 'foryou';
+  $('sugg').replaceChildren(...(t === 'foryou' ? suggested : []).map(s => strip(s)));
+  $('chart').replaceChildren(...(t === 'charts' && chart ? chart.songs : []).map(s => strip(s)));
+  $('songs').replaceChildren(...(q || t === 'party' ? shown : []).map(s => strip(s)));
   $('more').replaceChildren(...more.map(s => strip(s)));
-  $('list-h').textContent = wide ? 'From the party list' : 'The party list';
-  $('list-h').hidden = wide ? shown.length === 0 : sugg.length === 0;
+  $('list-h').textContent = 'From the party list';
+  $('list-h').hidden = !wide || shown.length === 0;
   $('more-h').hidden = !wide;
   const note = searching ? 'Searching' : busy ? 'Search is busy. Try again in a moment.'
              : wide && more.length === 0 ? 'Nothing else found. Try fewer words.' : '';
   $('more-note').textContent = note;
   $('more-note').hidden = !wide || !note;
-  $('none').hidden = wide || shown.length > 0 || songs.length === 0;
+  $('none').hidden = !q || wide || shown.length > 0 || songs.length === 0;
 }
+for (const b of document.querySelectorAll('#tabs button'))
+  b.addEventListener('click', () => { tab = b.dataset.tab; renderSongs(); window.scrollTo(0, 0); });
 function onInput() {
   clearTimeout(searchTimer);
   const q = $('q').value.trim();
@@ -344,6 +376,7 @@ async function poll() {
 async function loadSongs() {
   try { songs = await get('api/songs'); } catch (e) { }
   try { suggested = await get('api/suggested'); } catch (e) { }
+  try { charts = await get('api/charts'); } catch (e) { }
   renderSongs();
 }
 
@@ -417,6 +450,8 @@ function idle() {
   idleTimer = setTimeout(() => {
     close();
     $('q').value = '';
+    tab = null;  // the next guest starts on the default tab
+    chartIdx = 0;
     onInput();
     window.scrollTo(0, 0);
   }, 90000);
@@ -479,6 +514,15 @@ button, input { font: inherit; color: inherit; }
 .list-h { font: 600 15px/1.2 var(--body); color: var(--muted); margin: 22px 0 10px; }
 #songs + .list-h, .head + .list-h { margin-top: 6px; }
 .strip .quiet-tag { color: var(--muted); }
+.tabs { display: flex; gap: 4px; margin: 2px 0 14px; border-bottom: 1px solid var(--line); }
+.tabs button { background: none; border: 0; border-bottom: 3px solid transparent; margin-bottom: -1px;
+               padding: 0 16px; min-height: 52px; font: 600 18px/1 var(--body); color: var(--muted); cursor: pointer; }
+.tabs button[aria-selected="true"] { color: var(--paper); border-bottom-color: var(--amber); }
+.tab-note { margin: 0 0 12px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
+.chip { min-height: 44px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--line);
+        background: var(--strip); font-size: 16px; cursor: pointer; }
+.chip[aria-pressed="true"] { border-color: var(--amber); color: var(--amber); }
 
 .rail-h { font: 600 15px/1.2 var(--body); color: var(--muted); margin: 0 0 10px; }
 .rail-h + * { margin-bottom: 28px; }
