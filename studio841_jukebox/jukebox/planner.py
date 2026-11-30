@@ -19,7 +19,7 @@ import random, re
 from . import flow
 
 MAX_SHIFT = 1
-ARTIST_GAP = 3
+ARTIST_GAP = 10  # Tony, 2026-11-29: "way too many songs from the same artist"; it was 3
 
 
 def _layers(automix, start, guest_of):
@@ -136,7 +136,8 @@ def wider_ok(song, artist):
 
 
 def _artist(song):
-    return " ".join((song.get("artist") or "").split()).casefold()
+    """The lead artist, for spacing: "Pet Shop Boys feat. Years & Years" is Pet Shop Boys."""
+    return " ".join(main_artist(song.get("artist")).split()).casefold()
 
 
 def recent_artists(automix, n=ARTIST_GAP):

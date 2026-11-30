@@ -26,7 +26,7 @@ DEFAULTS = {"remote_name": "Studio 841 Jukebox", "remote_port": 4250, "status_po
             "max_per_name": 2, "max_guest_picks": 10,
             # Guests may search any song (Apple's catalogue), not only the catalogue playlist
             "open_search": True, "search_country": "US",
-            "autopilot_artists": True, "quick_mixes": False, "genius_seed": True,
+            "autopilot_artists": True, "quick_mixes": False, "genius_seed": True, "artist_gap": 10,
             # Mosquitto publishes 1883 on the host, and the app shares the host's network
             "mqtt_host": "127.0.0.1", "mqtt_port": 1883}
 
@@ -53,6 +53,9 @@ CHARTS_EVERY, CHARTS_STALE, CHARTS_MAX = 30, 2 * 3600, 40
 # After a start, autopilot waits this long for the artist searches before it repeats a song,
 # as long as 2 or more songs are still queued (0.6.1 repeated one at once, 2026-11-29)
 WIDER_GRACE = 180
+# Artists searched for the wider pool: the catalogue's, guests', then LiveFeedback/GeniusDJ's, at most
+MAX_ARTISTS = 30
+
 # LiveFeedback fills a few seconds after a song starts playing (VirtualDJ manual): read it then
 LIVEFEEDBACK_DELAY = 15
 # Folder-request flags the probe tries for the root's subfolders (folder() sends 1: songs)
@@ -91,7 +94,10 @@ class Jukebox:
         self.started = time.time()
         self.charts, self.charts_at = {}, 0  # chart name -> (time read, [songs]); last read time
         self.genius_for, self.genius_last, self.genius_due = None, None, None
-        self.genius_songs = []  # LiveFeedback's or GeniusDJ's playable suggestions for the song playing  # the song playing at the last GeniusDJ read, and what it held
+        self.genius_songs = []  # LiveFeedback's or GeniusDJ's playable suggestions for the song playing
+        self.genius_artists = {}  # artist key -> name, from those suggestions: searched for the wider pool too
+        self.history = collections.deque(maxlen=60)  # songs that played, in order (they leave the list)
+        self.last_playing = None  # the song playing at the last GeniusDJ read, and what it held
         self.mqtt = None      # MqttBridge, when there is an MQTT login
         self.wake = threading.Event()  # a guest picked: tick now, not in 3 s
         source = sources.AppleSearch(opts["search_country"]) if opts["open_search"] else None
@@ -199,6 +205,7 @@ class Jukebox:
         automix = self.vdj.automix()
         automix_on = self.vdj.values.get(ids.get("automix_on"))
         log.debug("tick: catalogue %d, automix %d", len(self.catalogue), len(automix))
+        self.note_playing(self.ahead(automix))
         self.book.update(self.ahead(automix), decks, connected=True, automix_on=automix_on)
         automix = self.place_picks(automix, decks, now)
         ahead = self.ahead(automix)
@@ -256,6 +263,7 @@ class Jukebox:
             self.genius_songs = []
             return
         self.genius_songs = usable(held)
+        self.note_genius_artists()
         paths = tuple(s.get("path") for s in held)
         changed = None if self.genius_last is None else paths != self.genius_last
         self.genius_last = paths
@@ -265,8 +273,11 @@ class Jukebox:
                  "changed": changed, "first": first}
         with self.lock:
             self.status["genius_watch"] = (self.status["genius_watch"] + [entry])[-10:]
-        log.info("%s for %s%s: %d songs, %d playable, %s; e.g. %s", source, entry["playing"],
-                 " (seeded)" if seeded else "", len(held), len(self.genius_songs),
+        kinds = collections.Counter(self.kind(s.get("path")) for s in held)
+        entry["kinds"] = dict(kinds)
+        log.info("%s for %s%s: %d songs (%s), %d playable, %s; e.g. %s", source, entry["playing"],
+                 " (seeded)" if seeded else "", len(held), ", ".join(f"{k} {v}" for k, v in kinds.most_common()),
+                 len(self.genius_songs),
                  {None: "first read", True: "changed since the last song", False: "same as the last song"}[changed],
                  "; ".join(first) or "-")
 
@@ -370,7 +381,10 @@ class Jukebox:
     def candidates(self, automix, now):
         """(pool, fresh, queued, exclude, keys): what autopilot and the suggestions may choose from.
         fresh = pool minus what's queued, on a deck, pending, played lately, or another version of those."""
-        pool = [s for s in self.pool() if not self.hidden(s)]  # no live versions; quick mixes by option
+        # only songs VirtualDJ can play (no live versions; quick mixes by option). At 19:14 on
+        # 2026-11-29, 23 of the 28 songs Automix had skipped were netsearch://va entries from the
+        # artist searches: Automix passes over what it can't stream, and they pile up above.
+        pool = [s for s in self.pool() if self.playable(s) and not self.hidden(s)]
         pending = [p.song for p in self.book.take()]
         queued = ({s.get("path") for s in automix} | {s["path"] for s in pending}
                   | {d.get("path") for d in self.decks.values() if d.get("loaded")})
@@ -384,12 +398,30 @@ class Jukebox:
 
     # --- wider autopilot ---
     def artists(self):
-        """artist key -> name to search: the catalogue's lead artists, then guests'."""
+        """artist key -> name to search: the catalogue's lead artists, then guests', then the artists
+        LiveFeedback/GeniusDJ suggested (more artists means less of each), MAX_ARTISTS in all."""
         out = {}
-        for name in [planner.main_artist(s.get("artist")) for s in self.catalogue] + list(self.guest_artists.values()):
-            if name:
+        names = ([planner.main_artist(s.get("artist")) for s in self.catalogue] + list(self.guest_artists.values())
+                 + list(self.genius_artists.values()))
+        for name in names:
+            if name and len(out) < MAX_ARTISTS:
                 out.setdefault("".join(c for c in name.casefold() if c.isalnum()), name)
         return out
+
+    def note_genius_artists(self):
+        for s in self.genius_songs:
+            lead = planner.main_artist(s.get("artist"))
+            if lead:
+                self.genius_artists.setdefault("".join(c for c in lead.casefold() if c.isalnum()), lead)
+
+    def note_playing(self, ahead):
+        """Remember each song that plays: with remove-played on it leaves the list, and artist
+        spacing still has to count it."""
+        playing = ahead[0] if ahead else None
+        path = (playing or {}).get("path")
+        if path and path != self.last_playing:
+            self.last_playing = path
+            self.history.append({"artist": playing.get("artist"), "title": playing.get("title")})
 
     def refresh_wider(self, now):
         """One artist search when one is due. True if it asked VirtualDJ."""
@@ -423,7 +455,8 @@ class Jukebox:
         """Songs the jukebox knows VirtualDJ can play: Apple Music ids and local files. Other
         streaming ids (Spotify, ...) and unresolved search:// entries are left out for now."""
         path = song.get("path") or ""
-        return path.startswith("netsearch://ap") or path.startswith("/")
+        # a path with no scheme is a file on the MacBook (VirtualDJ's local paths start with /)
+        return bool(path) and (path.startswith("netsearch://ap") or "://" not in path)
 
     def refresh_charts(self, now):
         lists = ((self.status.get("folders") or {}).get("charts") or {}).get("lists") or []
@@ -451,7 +484,7 @@ class Jukebox:
     def pool(self):
         """The catalogue, then the wider songs: what autopilot may choose from."""
         seen, out = set(), []
-        for s in self.catalogue + [w for _, ws in self.wider.values() for w in ws]:
+        for s in self.catalogue + [w for _, ws in self.wider.values() for w in ws] + self.genius_songs:
             if s.get("path") and s["path"] not in seen:
                 seen.add(s["path"])
                 out.append(s)
@@ -546,7 +579,8 @@ class Jukebox:
                 self.set_ran_out("repeating" if any(s.get("path") not in queued for s in pool) else "empty")
             return
         last = automix[-1] if automix else None
-        avoid = planner.recent_artists(automix)
+        # no artist again within artist_gap songs: what played (it left the list) and what's queued
+        avoid = planner.recent_artists(list(self.history) + ahead, self.opts["artist_gap"])
         favour = {s["path"] for s in self.catalogue}
         song = planner.next_fallback(last, pool, exclude, avoid_artists=avoid, favour=favour, exclude_keys=keys)
         ran_out = None
