@@ -273,8 +273,11 @@ class Jukebox:
                  "changed": changed, "first": first}
         with self.lock:
             self.status["genius_watch"] = (self.status["genius_watch"] + [entry])[-10:]
-        log.info("%s for %s%s: %d songs, %d playable, %s; e.g. %s", source, entry["playing"],
-                 " (seeded)" if seeded else "", len(held), len(self.genius_songs),
+        kinds = collections.Counter(self.kind(s.get("path")) for s in held)
+        entry["kinds"] = dict(kinds)
+        log.info("%s for %s%s: %d songs (%s), %d playable, %s; e.g. %s", source, entry["playing"],
+                 " (seeded)" if seeded else "", len(held), ", ".join(f"{k} {v}" for k, v in kinds.most_common()),
+                 len(self.genius_songs),
                  {None: "first read", True: "changed since the last song", False: "same as the last song"}[changed],
                  "; ".join(first) or "-")
 
@@ -378,7 +381,10 @@ class Jukebox:
     def candidates(self, automix, now):
         """(pool, fresh, queued, exclude, keys): what autopilot and the suggestions may choose from.
         fresh = pool minus what's queued, on a deck, pending, played lately, or another version of those."""
-        pool = [s for s in self.pool() if not self.hidden(s)]  # no live versions; quick mixes by option
+        # only songs VirtualDJ can play (no live versions; quick mixes by option). At 19:14 on
+        # 2026-11-29, 23 of the 28 songs Automix had skipped were netsearch://va entries from the
+        # artist searches: Automix passes over what it can't stream, and they pile up above.
+        pool = [s for s in self.pool() if self.playable(s) and not self.hidden(s)]
         pending = [p.song for p in self.book.take()]
         queued = ({s.get("path") for s in automix} | {s["path"] for s in pending}
                   | {d.get("path") for d in self.decks.values() if d.get("loaded")})
@@ -449,7 +455,8 @@ class Jukebox:
         """Songs the jukebox knows VirtualDJ can play: Apple Music ids and local files. Other
         streaming ids (Spotify, ...) and unresolved search:// entries are left out for now."""
         path = song.get("path") or ""
-        return path.startswith("netsearch://ap") or path.startswith("/")
+        # a path with no scheme is a file on the MacBook (VirtualDJ's local paths start with /)
+        return bool(path) and (path.startswith("netsearch://ap") or "://" not in path)
 
     def refresh_charts(self, now):
         lists = ((self.status.get("folders") or {}).get("charts") or {}).get("lists") or []

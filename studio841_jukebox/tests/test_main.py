@@ -459,6 +459,17 @@ class ArtistVariety(unittest.TestCase):
         self.assertEqual(len(jb.artists()), main.MAX_ARTISTS)
 
 
+class OnlyPlayable(unittest.TestCase):
+    def test_autopilot_adds_only_songs_virtualdj_can_play(self):
+        vdj = ListVdj([s("now")])
+        jb = jukebox(vdj, [], autopilot=True, runway=1, history_hours=0)
+        jb.wider["x"] = (time.time(), [{"path": "netsearch://va1", "artist": "A", "title": "One"},
+                                       {"path": "netsearch://ap2", "artist": "B", "title": "Two"}])
+        with mock.patch.object(main.log, "info"), mock.patch.object(main.log, "warning"):
+            jb.top_up(vdj.automix(), time.time())
+        self.assertEqual([p for p, _ in vdj.adds], ["netsearch://ap2"])
+
+
 class StartupGrace(unittest.TestCase):
     """After a restart the artist searches take a few minutes; 0.6.1 added a repeat at once
     (Paul Lekakis, 16:43:18) while 2+ songs were still queued. Now it waits for them."""

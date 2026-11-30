@@ -7,6 +7,10 @@
   - The count now includes songs that already played. With remove-played on they leave the
     list, so 0.7.1 only saw the 6 or 7 still queued.
   - Featured versions count as the artist: "Pet Shop Boys feat. Years & Years" is Pet Shop Boys.
+- **Autopilot adds only songs VirtualDJ can play**: Apple Music ids and local files. At 19:14,
+  28 unplayed songs sat above the one playing, and 23 of them were `netsearch://va` entries from
+  the artist searches. Automix passes over what it can't stream, so they piled up. (0.7.1's
+  report by kind found this.) The LiveFeedback/GeniusDJ log also counts its songs by kind.
 - **More artists to choose from.** LiveFeedback's and GeniusDJ's suggestions join autopilot's pool,
   and their artists get searched too (30 artists at most). Until now the pool held only the 8
   party artists, about 40 songs each.
