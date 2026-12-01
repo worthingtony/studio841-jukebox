@@ -1,7 +1,7 @@
 name: "Studio 841 Jukebox"
 # Bump on EVERY deploy: the app is built from a git branch, so without a bump the
 # version string is the same before and after a push and a stale build is invisible.
-version: "0.8.2"
+version: "0.9.0"
 slug: "studio841_jukebox"
 description: "Hands-off guest jukebox for VirtualDJ - drives Automix by posing as a VirtualDJ Remote"
 url: "https://github.com/worthingtony/studio841-jukebox"
@@ -35,6 +35,7 @@ options:
   remote_name: "Studio 841 Jukebox"
   remote_port: 4250
   catalogue: "mylists:/party.subfolders"
+  genres: []
   autopilot: false
   runway: 6
   history_hours: 3
@@ -60,6 +61,15 @@ schema:
   remote_port: port
   # VirtualDJ folder path of the curated playlist, e.g. mylists:/<playlist name>.subfolders
   catalogue: str
+  # Genres (vibes) to switch between from HA's Genre select or the status page (#26). Each names
+  # its own catalogue playlist, and optionally an Apple chart for the request page's Charts tab.
+  # Set: the genre's catalogue replaces the catalogue option. Switching steers what's added next;
+  # songs already queued stay. genre: the one to start with (blank: the first).
+  genres:
+    - name: str
+      catalogue: str
+      chart: list(dance|electronic|pop|hip-hop|alternative|rock|r-and-b|country|latin)?
+  genre: str?
   # On: keep `runway` songs queued in Automix, adding fallbacks that flow from the last one.
   autopilot: bool
   runway: int(1,30)

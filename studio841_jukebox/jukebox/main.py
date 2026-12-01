@@ -733,9 +733,16 @@ PAGE = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="wi
 <title>Studio 841 Jukebox</title>
 <style>body{font:15px system-ui;margin:16px;background:#111;color:#eee}td{padding:2px 8px}
 .ok{color:#6c6}.bad{color:#e66}h2{font-size:16px;margin-top:20px}</style>
-<h1>Studio 841 Jukebox</h1><div id="s">loading…</div>
+<h1>Studio 841 Jukebox</h1><p id="g"></p><div id="s">loading…</div>
 <script>
-async function load(){const s=await (await fetch('api/status')).json();const e=x=>String(x??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function genre(s){const g=document.getElementById('g'),names=s.genres||[];if(!names.length){g.textContent='';return;}
+let sel=g.querySelector('select');const k=names.join('|');
+if(!sel||g.dataset.k!==k){g.textContent='Genre: ';sel=document.createElement('select');
+for(const n of names){const o=document.createElement('option');o.value=n;o.textContent=n;sel.appendChild(o);}
+sel.onchange=async()=>{sel.disabled=true;try{await fetch('api/genre',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({genre:sel.value})});}finally{sel.disabled=false;load();}};
+g.appendChild(sel);g.dataset.k=k;}
+if(document.activeElement!==sel)sel.value=s.genre||names[0];}
+async function load(){const s=await (await fetch('api/status')).json();genre(s);const e=x=>String(x??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let h=`<p class="${s.connected?'ok':'bad'}">${s.connected?'VirtualDJ connected':'VirtualDJ not connected'} · updated ${e(s.updated)} · autopilot ${s.autopilot?'on':'off'} · requests ${s.requests?'open':'closed'} · catalogue ${s.catalogue} songs · autopilot can choose from ${s.pool}</p>`;
 let g=s.request_url||`http://${location.hostname}:${s.request_port}/`;if(!g.endsWith('/'))g+='/';const a=(p,t)=>`<a href="${e(g+p)}" target="_blank" rel="noopener">${t}</a>`;
 h+=`<p>Guest pages: ${a('','request page')} · ${a('welcome','welcome page')} · ${a('qr','printable card')}</p>`;
@@ -756,19 +763,38 @@ load();setInterval(load,3000);
 
 def make_handler(jukebox):
     class Handler(BaseHTTPRequestHandler):
+        def send(self, status, body, ctype="application/json"):
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def do_GET(self):
             if self.client_address[0] not in INGRESS_PEERS:
                 self.send_error(403)
                 return
             if self.path.rstrip("/").endswith("/api/status") or self.path == "/api/status":
-                body, ctype = json.dumps(jukebox.snapshot()).encode(), "application/json"
+                self.send(200, json.dumps(jukebox.snapshot()).encode())
             else:
-                body, ctype = PAGE.encode(), "text/html; charset=utf-8"
-            self.send_response(200)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+                self.send(200, PAGE.encode(), "text/html; charset=utf-8")
+
+        def do_POST(self):
+            """The genre picker (0.9.0), the page's only write. Ingress only, like everything here,
+            and JSON only: a form on another site can't send JSON, so it can't post this."""
+            if self.client_address[0] not in INGRESS_PEERS:
+                return self.send_error(403)
+            if not self.path.rstrip("/").endswith("/api/genre"):
+                return self.send_error(404)
+            if (self.headers.get("Content-Type") or "").split(";")[0].strip() != "application/json":
+                return self.send_error(415)
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                data = json.loads(self.rfile.read(length)) if 0 < length <= 1024 else None
+            except (ValueError, RecursionError):
+                data = None
+            ok = isinstance(data, dict) and jukebox.set_genre(data.get("genre"))
+            self.send(200 if ok else 400, json.dumps({"ok": bool(ok), "genre": jukebox.genre}).encode())
 
         def log_message(self, *a):
             pass
@@ -838,7 +864,8 @@ def main(argv=sys.argv[1:]):
     start_request_page(jb, opts)
     if opts.get("mqtt_username"):
         from .mqtt import MqttBridge
-        jb.mqtt = MqttBridge(opts, __version__, jb.set_autopilot, jb.set_acl, jb.set_requests, jb.request_clear)
+        jb.mqtt = MqttBridge(opts, __version__, jb.set_autopilot, jb.set_acl, jb.set_requests, jb.request_clear,
+                             on_genre=jb.set_genre, genres=[g["name"] for g in jb.genres])
     else:
         log.info("no mqtt_username: no HA entities")
     try:

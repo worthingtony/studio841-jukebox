@@ -1,5 +1,5 @@
 """The service loop against a fake VirtualDJ connection: what a failed tick does."""
-import time, unittest
+import json, time, unittest
 from unittest import mock
 from jukebox import main
 
@@ -959,6 +959,45 @@ class Options(unittest.TestCase):
         self.assertEqual(opts["guest_wifi_ssid"], "Guest")
         self.assertEqual(opts["portal_password"], " pass word ")
         self.assertEqual(opts["catalogue"], main.DEFAULTS["catalogue"])  # blank keeps the default
+
+
+class StatusPageGenre(unittest.TestCase):
+    """The status page's genre picker: POST api/genre, from HA's ingress proxy only, JSON only."""
+
+    def setUp(self):
+        import threading
+        self.jb = jukebox(ListVdj([]), [], genres=Genres.GENRES)
+        self.srv = main.StatusServer(("127.0.0.1", 0), main.make_handler(self.jb))
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.addCleanup(self.srv.server_close)
+        self.addCleanup(self.srv.shutdown)
+
+    def post(self, body, ctype="application/json", path="/api/genre"):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=5)
+        c.request("POST", path, body=body.encode(), headers={"Content-Type": ctype})
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        return r.status, data
+
+    def test_switches_the_genre(self):
+        with mock.patch.object(main.log, "info"):
+            status, data = self.post('{"genre": "Tech house"}')
+        self.assertEqual((status, json.loads(data)), (200, {"ok": True, "genre": "Tech house"}))
+        self.assertEqual(self.jb.opts["catalogue"], "mylists:/tech-house.subfolders")
+
+    def test_refuses_an_unknown_genre_a_form_or_another_path(self):
+        with mock.patch.object(main.log, "info"):
+            self.assertEqual(self.post('{"genre": "polka"}')[0], 400)
+            self.assertEqual(self.post("genre=Tech+house", "application/x-www-form-urlencoded")[0], 415)
+            self.assertEqual(self.post('{"genre": "Tech house"}', path="/api/status")[0], 404)
+            self.assertEqual(self.post("[" * 2000)[0], 400)
+        self.assertEqual(self.jb.genre, "80s")
+
+    def test_the_page_has_the_picker(self):
+        self.assertIn("api/genre", main.PAGE)
+        self.assertIn('id="g"', main.PAGE)
 
 
 if __name__ == "__main__":
