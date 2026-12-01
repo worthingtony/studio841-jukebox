@@ -1,1 +1,1 @@
-__version__ = "0.8.0"  # = config.yaml version (tests check)
+__version__ = "0.8.1"  # = config.yaml version (tests check)

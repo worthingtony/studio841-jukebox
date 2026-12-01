@@ -725,12 +725,22 @@ def start_request_page(jb, opts):
     return srv
 
 
+# Option values kept exactly as typed: a password may have spaces of its own
+UNTRIMMED = {"portal_password", "mqtt_password"}
+
+
 def load_options(argv):
+    """/data/options.json over DEFAULTS. Text options lose stray spaces at either end: on 2026-11-30
+    a pasted request_url began with a space, and the card's QR 3 would have carried it."""
     path = argv[argv.index("--options") + 1] if "--options" in argv else "/data/options.json"
     opts = dict(DEFAULTS)
     if os.path.exists(path):
         with open(path) as f:
-            opts.update({k: v for k, v in json.load(f).items() if v not in (None, "")})
+            for k, v in json.load(f).items():
+                if isinstance(v, str) and k not in UNTRIMMED:
+                    v = v.strip()
+                if v not in (None, ""):
+                    opts[k] = v
     return opts
 
 
