@@ -44,6 +44,12 @@ class Mqtt(unittest.TestCase):
         self.assertEqual(names["studio841_jukebox_clear_skipped"], "Clear skipped songs")
         self.assertEqual(len(names), 9)
 
+    def test_the_device_links_the_request_page(self):
+        device = lambda url: json.loads(mqtt.discovery("x", url)[0][1])["device"]
+        self.assertEqual(device("http://172.16.0.138:8842/")["configuration_url"], "http://172.16.0.138:8842/")
+        self.assertNotIn("configuration_url", device(""))
+        self.assertNotIn("configuration_url", device("javascript:alert(1)"))
+
     def test_the_button_has_no_state(self):
         cfg = {json.loads(p)["unique_id"]: json.loads(p) for _, p in mqtt.discovery("x")}["studio841_jukebox_clear_skipped"]
         self.assertNotIn("state_topic", cfg)

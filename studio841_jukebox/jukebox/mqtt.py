@@ -45,10 +45,13 @@ def song_name(song):
     return name[:MAX_STATE]
 
 
-def discovery(version):
-    """[(topic, payload)] that create the entities, under one device."""
+def discovery(version, url=""):
+    """[(topic, payload)] that create the entities, under one device. url: the request page, which
+    HA links from the device's page (its "Visit" link; Tony, 2026-11-30)."""
     device = {"identifiers": [NODE], "name": "Studio 841 Jukebox", "manufacturer": "worthingtony",
               "model": "VirtualDJ Remote bridge", "sw_version": version}
+    if url.startswith(("http://", "https://")):
+        device["configuration_url"] = url
 
     def entity(component, oid, name, **extra):
         cfg = {"name": name, "unique_id": f"{NODE}_{oid}", "device": device,
@@ -131,6 +134,7 @@ class MqttBridge:
                  on_clear=lambda: None):
         import paho.mqtt.client as mqtt  # here, so the tests don't need paho
         self.version, self.on_acl, self.on_clear = version, on_acl, on_clear
+        self.url = opts.get("request_url") or ""
         self.switches = {AUTOPILOT_SET: on_autopilot, REQUESTS_SET: on_requests}
         self.sent, self.lock = {}, threading.Lock()
         self.checking, self.outside = False, []
@@ -159,7 +163,7 @@ class MqttBridge:
             self._send(topic, payload)
 
     def _announce(self):
-        for topic, payload in discovery(self.version):
+        for topic, payload in discovery(self.version, self.url):
             self.client.publish(topic, payload, retain=True)
         self.client.publish(STATUS, "online", retain=True)
 

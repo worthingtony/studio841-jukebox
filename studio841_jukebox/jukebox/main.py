@@ -24,6 +24,10 @@ DEFAULTS = {"remote_name": "Studio 841 Jukebox", "remote_port": 4250, "status_po
             # The request page: its own port on the host, open to these networks only
             "requests": False, "request_port": 8842, "request_networks": "172.16.0.0/24",
             "max_per_name": 2, "max_guest_picks": 10,
+            # Party guests' phones (the guest Wi-Fi, VLAN 1922; homelab jukebox/APPLY.md 2): a cap per
+            # phone, and the /qr card (only for the house LAN: it prints the portal password)
+            "phone_networks": "192.168.22.0/24", "max_per_phone": 2,
+            "guest_wifi_ssid": "", "portal_password": "", "request_url": "",
             # Guests may search any song (Apple's catalogue), not only the catalogue playlist
             "open_search": True, "search_country": "US",
             "autopilot_artists": True, "quick_mixes": False, "genius_seed": True, "artist_gap": 10,
@@ -83,7 +87,9 @@ class Jukebox:
                        "pool": 0,        # songs autopilot can choose from: catalogue + wider
                        "folders": None,  # VirtualDJ's root folders and GeniusDJ, from probe_folders()
                        "genius_watch": [],  # GeniusDJ's contents at the last song changes (watch_genius())
-                       "last_error": None, "updated": None, "mqtt_acl": None}
+                       "last_error": None, "updated": None, "mqtt_acl": None,
+                       # the guest pages, linked from this page (Tony, 2026-11-30)
+                       "request_port": opts["request_port"], "request_url": opts["request_url"]}
         self.catalogue, self.catalogue_at = [], 0
         self.played = {}  # path -> time last seen on a deck
         self.decks = {}   # the latest deck readings
@@ -103,7 +109,7 @@ class Jukebox:
         self.clear_asked = False        # HA's "Clear skipped songs" button was pressed
         source = sources.AppleSearch(opts["search_country"]) if opts["open_search"] else None
         self.book = guests.RequestBook(opts["max_per_name"], opts["max_guest_picks"], on_submit=self.wake.set,
-                                       source=source, hide=self.hidden)
+                                       source=source, hide=self.hidden, max_per_phone=opts["max_per_phone"])
         self.book.set_open(opts["requests"])
 
     def changed(self):
@@ -648,8 +654,10 @@ PAGE = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="wi
 .ok{color:#6c6}.bad{color:#e66}h2{font-size:16px;margin-top:20px}</style>
 <h1>Studio 841 Jukebox</h1><div id="s">loading…</div>
 <script>
-async function load(){const s=await (await fetch('api/status')).json();const e=x=>String(x??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+async function load(){const s=await (await fetch('api/status')).json();const e=x=>String(x??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let h=`<p class="${s.connected?'ok':'bad'}">${s.connected?'VirtualDJ connected':'VirtualDJ not connected'} · updated ${e(s.updated)} · autopilot ${s.autopilot?'on':'off'} · requests ${s.requests?'open':'closed'} · catalogue ${s.catalogue} songs · autopilot can choose from ${s.pool}</p>`;
+let g=s.request_url||`http://${location.hostname}:${s.request_port}/`;if(!g.endsWith('/'))g+='/';const a=(p,t)=>`<a href="${e(g+p)}" target="_blank" rel="noopener">${t}</a>`;
+h+=`<p>Guest pages: ${a('','request page')} · ${a('welcome','welcome page')} · ${a('qr','printable card')}</p>`;
 if(s.ran_out)h+=`<p class="bad">${s.ran_out=='repeating'?'Ran out of new songs: every catalogue song played in the last few hours, so autopilot is repeating the ones played longest ago.':'Ran out of songs: every catalogue song is queued already, so autopilot can add nothing.'} Add songs to the catalogue playlist.</p>`;
 if(s.mqtt_acl)h+=`<p class="${s.mqtt_acl.reads=='ok'?'ok':'bad'}">MQTT access list: ${s.mqtt_acl.reads=='ok'?'limited to its own topics':'OPEN, saw '+s.mqtt_acl.outside+' topics outside its own'} (checked ${e(s.mqtt_acl.at)}; retained probe ${e(s.mqtt_acl.probe)})</p>`;
 if(s.skipped)h+=`<p class="bad">Automix is part-way down its list: ${s.skipped} unplayed songs above the one playing won't play. Double-click the top unplayed song in VirtualDJ to start from there. The list below starts at the song playing.</p>`;
@@ -700,11 +708,14 @@ def start_request_page(jb, opts):
     from . import requestpage
     try:
         networks = requestpage.parse_networks(opts["request_networks"])
+        phones = requestpage.parse_networks(opts["phone_networks"])
     except ValueError as e:
-        log.error("request_networks: %s - no request page", e)
+        log.error("request_networks / phone_networks: %s - no request page", e)
         return None
+    qr = (opts["guest_wifi_ssid"], opts["portal_password"], opts["request_url"])
     try:
-        srv = requestpage.RequestServer(("0.0.0.0", opts["request_port"]), requestpage.make_handler(jb.book, networks))
+        srv = requestpage.RequestServer(("0.0.0.0", opts["request_port"]),
+                                        requestpage.make_handler(jb.book, networks, phones=phones, qr=qr))
     except OSError as e:  # port taken: the jukebox carries on without guest picks
         log.error("request page on :%d: %s - no request page", opts["request_port"], e)
         return None

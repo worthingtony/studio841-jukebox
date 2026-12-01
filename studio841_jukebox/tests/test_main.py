@@ -827,5 +827,14 @@ class RequestPageStart(unittest.TestCase):
         err.assert_called_once()
 
 
+class StatusPage(unittest.TestCase):
+    def test_it_knows_where_the_guest_pages_are(self):
+        jb = main.Jukebox(dict(main.DEFAULTS, request_url="http://172.16.0.138:8842/"), None, vdj=FakeVdj(fail=0))
+        snap = jb.snapshot()
+        self.assertEqual((snap["request_port"], snap["request_url"]), (8842, "http://172.16.0.138:8842/"))
+        for link in ("'welcome'", "'qr'", "request page"):
+            self.assertIn(link, main.PAGE)
+
+
 if __name__ == "__main__":
     unittest.main()
