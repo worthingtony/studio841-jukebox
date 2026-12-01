@@ -16,8 +16,8 @@ init: false
 # VirtualDJ connects in to remote_port. Both need the host's own interface.
 host_network: true
 
-# Guests reach this app's request page (request_port): the kiosk on the house LAN now, the
-# open guest Wi-Fi later (homelab#98). So it gets no access to Home Assistant or the
+# Guests reach this app's request page (request_port): the kiosk on the house LAN, and the
+# guest Wi-Fi after its portal password (homelab jukebox/APPLY.md step 2). So it gets no access to Home Assistant or the
 # Supervisor; it talks to HA only over MQTT. While the Mosquitto access list has no effect
 # (app-mosquitto#5), a bug in the request page also reaches every MQTT topic: Tony accepted
 # that risk on 2026-11-28 (basement-sound jukebox/README.md, Decided).
@@ -47,7 +47,7 @@ options:
   request_networks: "172.16.0.0/24"
   max_per_name: 2
   max_guest_picks: 10
-  phone_networks: "192.168.23.0/24"
+  phone_networks: "192.168.22.0/24"
   max_per_phone: 2
   open_search: true
   search_country: "US"
@@ -88,14 +88,16 @@ schema:
   # Songs one name may have waiting, and guest songs waiting in all.
   max_per_name: int(1,10)
   max_guest_picks: int(1,50)
-  # Party guests' phones: the "Studio 841 Jukebox" Wi-Fi (homelab jukebox/APPLY.md 2). Each phone
-  # gets its own cap and remembers the guest's name; other networks (the kiosk) don't.
+  # Party guests' phones: the guest Wi-Fi (homelab jukebox/APPLY.md 2). Each phone gets its own
+  # cap and remembers the guest's name; other networks (the kiosk) don't.
   phone_networks: str
   max_per_phone: int(1,10)
-  # The /qr page (house LAN only): QR 1 joins this Wi-Fi with its password inside, QR 2 opens the
-  # request page (request_url, or the address /qr was opened with).
-  jukebox_wifi_ssid: str?
-  jukebox_wifi_password: password?
+  # The /qr card (house LAN only): 1. a QR that joins this open guest Wi-Fi, 2. the captive
+  # portal's password, printed (blank: a line to write it on), 3. a QR for the request page.
+  # request_url: that page's address, also linked from HA (blank: the address /qr was opened with).
+  # The portal's welcome page, /welcome, needs no options.
+  guest_wifi_ssid: str?
+  portal_password: password?
   request_url: str?
   # On: guests can also search any song in Apple's catalogue (the iTunes Search API, no key;
   # the app calls itunes.apple.com). Off: the catalogue playlist only. Explicit songs are allowed

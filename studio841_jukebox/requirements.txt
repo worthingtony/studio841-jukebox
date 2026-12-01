@@ -2,5 +2,5 @@
 zeroconf==0.151.5
 # MQTT for HA entities. 2.1.0 released 2024-04-29 (the latest); pure Python.
 paho-mqtt==2.1.0
-# QR codes for the /qr page. 1.6.6 released 2025-03-12; pure Python, no dependencies on 3.12.
+# QR codes for the /qr card. 1.6.6 released 2025-03-12; pure Python, no dependencies on 3.12.
 segno==1.6.6

@@ -2,7 +2,8 @@
 The request page: where guests pick songs. Its own port (request_port), not HA.
 
 Host networking puts this port on every network the Pi is on, so the server answers only
-`request_networks` (the house LAN by default; the guest Wi-Fi once homelab#98 adds a rule).
+`request_networks` (the house LAN by default; the guest Wi-Fi once homelab jukebox/APPLY.md
+step 2 adds its rule).
 It holds a RequestBook and nothing else: no VirtualDJ connection, no MQTT, no options.
 
 Guarded on the way in: a Host that names this LAN (so a web page elsewhere can't rebind
@@ -12,7 +13,7 @@ caching, and no library paths (songs go by opaque id).
 """
 import ipaddress, json, logging, socketserver, threading, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from . import guests, qrcards
+from . import guestpages, guests
 
 log = logging.getLogger(__name__)
 
@@ -56,8 +57,8 @@ def allowed(ip, networks):
 
 def make_handler(book, networks, wait=PICK_WAIT, phones=(), qr=None):
     """phones: networks whose clients are phones (each gets its own cap, and remembers the
-    guest's name); the rest are kiosks. qr: (ssid, password, url) for the /qr page, which only
-    non-phone clients get, since QR 1 holds the Wi-Fi password."""
+    guest's name); the rest are kiosks. qr: (guest Wi-Fi name, portal password, request page URL)
+    for the /qr card, which only non-phone clients get, since it prints the portal password."""
     class Handler(BaseHTTPRequestHandler):
         server_version, sys_version = "jukebox", ""
         timeout = 10  # a client that stalls mid-request doesn't hold a thread for long
@@ -97,10 +98,12 @@ def make_handler(book, networks, wait=PICK_WAIT, phones=(), qr=None):
                 self.send(200, STYLE.encode(), "text/css; charset=utf-8")
             elif path == "/api/state":
                 self.send(200, dict(book.state(), phone=self.phone()))
+            elif path == "/welcome":
+                self.send(200, guestpages.welcome(book.state(), guests.MESSAGES).encode(), "text/html; charset=utf-8")
             elif path == "/qr" and not self.phone():
-                ssid, password, url = qr or ("", "", "")
+                ssid, portal_password, url = qr or ("", "", "")
                 url = url or f"http://{self.headers.get('Host')}/"
-                self.send(200, qrcards.page(ssid, password, url).encode(), "text/html; charset=utf-8")
+                self.send(200, guestpages.card(ssid, portal_password, url).encode(), "text/html; charset=utf-8")
             elif path == "/api/songs":
                 self.send(200, book.songs_view())
             elif path == "/api/charts":
@@ -540,15 +543,38 @@ button, input { font: inherit; color: inherit; }
         background: var(--strip); font-size: 16px; cursor: pointer; }
 .chip[aria-pressed="true"] { border-color: var(--amber); color: var(--amber); }
 
-/* The /qr page: two codes side by side, for a card or the TV */
+/* The /qr page: the guest card's three steps side by side, for printing or the TV */
 .qr-body { padding: 32px 24px; text-align: center; }
 .qr-cards { display: flex; flex-wrap: wrap; justify-content: center; gap: 28px; margin-top: 24px; }
-.qr-card { margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px 18px 14px; }
+.qr-card { width: min-content; margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px 18px 14px; }
 .qr-card svg { display: block; width: 280px; height: 280px; border-radius: 6px; }
 .qr-step { font: 700 28px/1 var(--cond); color: var(--amber); margin: 0 0 12px; }
 .qr-title { display: block; font: 700 24px/1.2 var(--cond); margin-top: 12px; }
 .qr-sub { display: block; color: var(--muted); font-size: 15px; margin-top: 4px; }
 .qr-missing { color: var(--rose); width: 280px; }
+.qr-password { display: flex; align-items: center; justify-content: center; width: 280px; height: 280px; margin: 0;
+               box-sizing: border-box; padding: 16px; border-radius: 6px; background: var(--paper); color: var(--night);
+               font: 700 40px/1.1 var(--cond); overflow-wrap: anywhere; }
+.qr-blank::after { content: ""; width: 80%; border-bottom: 2px solid var(--night); }
+@media print {  /* black on white, the three steps in one row on a portrait Letter or A4 page */
+  body, .qr-card { background: #fff; color: #000; }
+  .qr-body { padding: 0; }
+  .qr-cards { gap: 10px; flex-wrap: nowrap; }
+  .qr-card { border-color: #999; padding: 12px; break-inside: avoid; }
+  .qr-card svg, .qr-password, .qr-missing { width: 200px; height: 200px; }
+  .qr-title { font-size: 20px; }
+  .qr-sub { font-size: 13px; }
+  .qr-step { color: #000; }
+  .qr-sub, .quiet { color: #333; }
+  .qr-password { background: #fff; color: #000; border: 2px solid #000; padding: 8px; font-size: 28px; }
+  .qr-blank::after { border-bottom-color: #000; }
+}
+
+/* /welcome: where the guest Wi-Fi's sign-in lands, inside the phone's pop-up */
+.welcome-body { max-width: 32rem; margin: 0 auto; padding: 48px 24px; text-align: center; }
+.welcome-line { font-size: 22px; margin: 12px 0 28px; }
+.welcome-now { color: var(--muted); }
+.welcome-go { display: inline-flex; align-items: center; min-height: 64px; padding: 0 32px; font-size: 22px; text-decoration: none; }
 
 .rail-h { font: 600 15px/1.2 var(--body); color: var(--muted); margin: 0 0 10px; }
 .rail-h + * { margin-bottom: 28px; }

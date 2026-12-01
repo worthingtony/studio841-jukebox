@@ -54,11 +54,14 @@ What guests can do:
   waiting in all; a song already queued can't be picked again until it plays.
 - They see where their song landed and roughly when it plays, plus the queue with names.
 
-**Phones** (party guests): they join the "Studio 841 Jukebox" Wi-Fi from a QR code and open the
-page from a second one. Both are on `http://<the Pi>:8842/qr`, which only the house LAN can open,
-because it carries the Wi-Fi password. Set **jukebox_wifi_ssid** and **jukebox_wifi_password**,
-and add the jukebox Wi-Fi's subnet to **request_networks**. Phones on **phone_networks** may have
-**max_per_phone** songs waiting each, and they remember the guest's name.
+**Phones** (party guests) use the guest Wi-Fi. They scan a QR to join it, type the captive
+portal's password, and the portal sends them to **`/welcome`**, which has a **Request a song**
+button while requests are open. The card for the table is **`/qr`**: the Wi-Fi QR, the password
+in print, and a QR for the request page for anyone already on the Wi-Fi. Only the house LAN can
+open `/qr`, because it prints the password. Set **guest_wifi_ssid**, **portal_password** and
+**request_url**, and add the guest Wi-Fi's subnet to **request_networks**. Phones on
+**phone_networks** may have **max_per_phone** songs waiting each, and they remember the guest's
+name. The Jukebox panel in HA links all three pages.
 
 Nothing a guest types reaches VirtualDJ: their words go to Apple's search, they pick by id, and
 the page never shows a library path.

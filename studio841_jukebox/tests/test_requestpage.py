@@ -174,17 +174,31 @@ class Page(unittest.TestCase):
         threading.Event().wait(0.3)
         self.assertEqual(self.request("GET", "/api/state")[0].status, 200)  # the slot came back
 
-    def test_qr_page_for_the_house_lan_only(self):
-        self.serve(qr=("Studio 841 Jukebox", "secret-pass", ""))
+    def test_qr_card_for_the_house_lan_only(self):
+        self.serve(qr=("Studio Guest", "secret-pass", ""))
         r, body = self.request("GET", "/qr")
         self.assertEqual(r.status, 200)
-        self.assertIn(b"Studio 841 Jukebox", body)
+        self.assertIn(b"Studio Guest", body)
         self.assertIn(b"http://127.0.0.1:", body)  # the page address, from the Host it was opened with
-        self.assertNotIn(b"secret-pass", body)
+        self.assertIn(b"secret-pass", body)  # the portal password, printed for the card
         self.assertFalse(json.loads(self.request("GET", "/api/state")[1])["phone"])
 
-    def test_phones_get_no_qr_page_and_their_own_cap(self):
-        self.serve(phones="127.0.0.0/8", qr=("Studio 841 Jukebox", "secret-pass", ""))
+    def test_welcome_for_phones_and_kiosks(self):
+        for phones in ("", "127.0.0.0/8"):
+            self.serve(phones=phones)
+            r, body = self.request("GET", "/welcome")
+            self.assertEqual(r.status, 200)
+            self.assertIn(b"Request a song", body)
+            self.assertIn("default-src 'none'", r.getheader("Content-Security-Policy"))
+        self.book.set_open(False)
+        self.assertNotIn(b"Request a song", self.request("GET", "/welcome")[1])
+
+    def test_welcome_only_for_the_allowed_networks(self):
+        self.serve(networks="172.16.0.0/24")
+        self.assertEqual(self.request("GET", "/welcome")[0].status, 403)
+
+    def test_phones_get_no_qr_card_and_their_own_cap(self):
+        self.serve(phones="127.0.0.0/8", qr=("Studio Guest", "secret-pass", ""))
         self.assertEqual(self.request("GET", "/qr")[0].status, 404)
         self.assertTrue(json.loads(self.request("GET", "/api/state")[1])["phone"])
         self.book.max_per_phone = 1

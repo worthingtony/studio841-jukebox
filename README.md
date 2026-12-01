@@ -26,7 +26,7 @@ decisions and the protocol evidence live in
 | 0.6.1-0.6.3 | One suggestion per song; no live versions; `quick_mixes` option; read-only GeniusDJ watch |
 | 0.7.0 | Request page tabs: For you, Charts (VirtualDJ's chart lists), Party list |
 | 0.7.1-0.7.4 | LiveFeedback for For you; artist gap 10; only playable sources; Clear skipped songs button |
-| 0.8.0 | **Phones:** a jukebox Wi-Fi joined by QR, a cap per phone, names remembered; the `/qr` page |
+| 0.8.0 | **Phones on the guest Wi-Fi:** a welcome page after the portal password, a printable `/qr` card, a cap per phone, names remembered; links from HA |
 | next | TV page; charts that answer |
 
 ## Install
