@@ -625,46 +625,138 @@ class AboveThePlayingSong(unittest.TestCase):
 
 
 class Charts(unittest.TestCase):
-    """The request page's Charts tab: VirtualDJ's chart lists, read one at a time (read-only),
-    offering only songs the jukebox can play (Apple Music ids, local files)."""
-    LISTS = [["iTunes Charts", "charts:/iTunes Charts"], ["Spotify Charts", "charts:/Spotify Charts"]]
+    """The request page's Charts tab (0.9.0): Apple's chart feeds, one fetch at a time: Apple Music's
+    Top 50, and the genre's own chart when it has one. VirtualDJ's chart folders never answered."""
+    TOP = [{"path": "netsearch://ap1", "artist": "A", "title": "One", "id": "ap:1"},
+           {"path": "netsearch://ap4", "artist": "D", "title": "Four (Live at Wembley)", "id": "ap:4"}]
+    DANCE = [{"path": "netsearch://ap7", "artist": "E", "title": "Seven", "id": "ap:7"}]
+    GENRES = [{"name": "80s", "catalogue": "mylists:/party.subfolders"},
+              {"name": "Tech house", "catalogue": "mylists:/tech-house.subfolders", "chart": "dance"}]
 
-    def jb(self, answers):
-        class Vdj(ListVdj):
-            def folder(self, path, **kw):
-                self.searches.append(path)
-                return answers[path]
-        vdj = Vdj([])
-        jb = jukebox(vdj, [], requests=True)
-        jb.status["folders"] = {"charts": {"path": "charts:", "lists": self.LISTS}}
-        return jb, vdj
+    def jb(self, fail=None, **opts):
+        jb = jukebox(ListVdj([]), [], requests=True, **opts)
+        jb.asked = []
 
-    def test_one_chart_at_a_time_and_only_playable_songs(self):
-        itunes = [{"path": "netsearch://ap1", "artist": "A", "title": "One"},
-                  {"path": "search://B Two", "artist": "B", "title": "Two"},
-                  {"path": "netsearch://sp9", "artist": "C", "title": "Three"},
-                  {"path": "netsearch://ap4", "artist": "D", "title": "Four (Live at Wembley)"}]
-        jb, vdj = self.jb({"charts:/iTunes Charts": itunes, "charts:/Spotify Charts": []})
+        def fetch(country, genre=None):
+            jb.asked.append((country, genre))
+            if fail:
+                raise fail
+            return {None: self.TOP, "dance": self.DANCE}[genre]
+        jb.fetch_chart = fetch
+        return jb
+
+    def view(self, jb):
+        return [(c["name"], [x["title"] for x in c["songs"]]) for c in jb.book.charts_view()]
+
+    def test_top_50_one_fetch_at_a_time_no_live_versions(self):
+        jb = self.jb()
+        with mock.patch.object(main.log, "info"):
+            jb.refresh_charts(1000)
+            jb.refresh_charts(1001)                     # not again within CHARTS_EVERY
+            jb.refresh_charts(1000 + main.CHARTS_EVERY)  # nothing else is due
+        self.assertEqual(jb.asked, [("US", None)])
+        self.assertEqual(self.view(jb), [("Top 50", ["One"])])
+        self.assertNotIn("netsearch", str(jb.book.charts_view()))
+
+    def test_the_genres_chart_comes_second(self):
+        jb = self.jb(genres=self.GENRES, genre="tech house")
+        with mock.patch.object(main.log, "info"):
+            jb.refresh_charts(1000)
+            jb.refresh_charts(1000 + main.CHARTS_EVERY)
+        self.assertEqual(jb.asked, [("US", None), ("US", "dance")])
+        self.assertEqual(self.view(jb), [("Top 50", ["One"]), ("Top Dance", ["Seven"])])
+
+    def test_switching_genre_drops_the_old_genres_chart(self):
+        jb = self.jb(genres=self.GENRES, genre="Tech house")
+        with mock.patch.object(main.log, "info"):
+            jb.refresh_charts(1000)
+            jb.refresh_charts(1000 + main.CHARTS_EVERY)
+            jb.set_genre("80s")
+            jb.refresh_charts(1001 + main.CHARTS_EVERY)
+        self.assertEqual(self.view(jb), [("Top 50", ["One"])])
+
+    def test_apple_not_answering_is_tried_again_later(self):
+        jb = self.jb(fail=OSError("timed out"))
         with mock.patch.object(main.log, "info") as info:
             jb.refresh_charts(1000)
-            jb.refresh_charts(1001)
-            jb.refresh_charts(1000 + main.CHARTS_EVERY)
-        self.assertEqual(vdj.searches, ["charts:/iTunes Charts", "charts:/Spotify Charts"])
-        view = jb.book.charts_view()
-        self.assertEqual([(c["name"], [x["title"] for x in c["songs"]]) for c in view], [("iTunes Charts", ["One"])])
-        self.assertNotIn("netsearch", str(view))
-        logged = " ".join(c[0][0] % c[0][1:] for c in info.call_args_list)
-        self.assertIn("netsearch://sp 1", logged)  # what was left out, by kind, so we learn the sources
+            jb.refresh_charts(1000 + main.CHARTS_EVERY)              # backed off
+            jb.refresh_charts(1000 + main.WIDER_RETRY + main.CHARTS_EVERY)
+        self.assertEqual(len(jb.asked), 2)
+        self.assertIn("didn't answer", info.call_args_list[0][0][0])
+        self.assertEqual(jb.book.charts_view(), [])
 
     def test_a_chart_song_can_be_picked(self):
-        jb, vdj = self.jb({"charts:/iTunes Charts": [{"path": "netsearch://ap1", "artist": "A", "title": "One"}],
-                           "charts:/Spotify Charts": []})
+        jb = self.jb()
         jb.book.update([s("now")], {}, connected=True, automix_on=True)
         with mock.patch.object(main.log, "info"):
             jb.refresh_charts(1000)
         pick, err = jb.book.submit(jb.book.charts_view()[0]["songs"][0]["id"], "Ann")
         self.assertIsNone(err)
         self.assertEqual(pick.song["path"], "netsearch://ap1")
+
+
+class Genres(unittest.TestCase):
+    """Tony, 2026-11-30: "set in the backend status page a genre. 80s or tech-house" (#26). A genre
+    names a catalogue playlist; switching it steers what's added next, not what's queued."""
+    GENRES = [{"name": "80s", "catalogue": "mylists:/party.subfolders"},
+              {"name": "Tech house", "catalogue": "mylists:/tech-house.subfolders", "chart": "dance"}]
+
+    def test_the_option_picks_the_start_genre_and_its_catalogue(self):
+        jb = jukebox(ListVdj([]), [], genres=self.GENRES, genre="tech HOUSE ")
+        self.assertEqual((jb.genre, jb.opts["catalogue"]), ("Tech house", "mylists:/tech-house.subfolders"))
+        self.assertEqual(jb.status["genres"], ["80s", "Tech house"])
+
+    def test_no_genre_option_means_the_first(self):
+        jb = jukebox(ListVdj([]), [], genres=self.GENRES)
+        self.assertEqual(jb.genre, "80s")
+
+    def test_without_genres_the_catalogue_option_stands(self):
+        jb = main.Jukebox(dict(main.DEFAULTS, catalogue="mylists:/party.subfolders"), None, vdj=ListVdj([]))
+        self.assertEqual((jb.genre, jb.genres, jb.opts["catalogue"]), (None, [], "mylists:/party.subfolders"))
+
+    def test_bad_entries_are_skipped(self):
+        with mock.patch.object(main.log, "warning"):
+            got = main.parse_genres({"genres": [{"name": "80s", "catalogue": "a"}, {"name": "80S", "catalogue": "b"},
+                                                {"name": "", "catalogue": "c"}, {"name": "x"},
+                                                {"name": "Tech", "catalogue": "d", "chart": "polka"}]})
+        self.assertEqual(got, [{"name": "80s", "catalogue": "a", "chart": None},
+                               {"name": "Tech", "catalogue": "d", "chart": None}])
+
+    def test_switching_reads_the_new_playlist_and_forgets_the_old_guests_artists(self):
+        vdj = ListVdj([], found=[s("t1", "Fisher")])
+        jb = jukebox(vdj, [s("p1", "Madonna")], genres=self.GENRES)
+        jb.catalogue_at = time.time()
+        jb.guest_artists = {"kimwilde": "Kim Wilde"}
+        with mock.patch.object(main.log, "info"):
+            self.assertTrue(jb.set_genre("tech house"))
+            self.assertFalse(jb.set_genre("polka"))
+        self.assertEqual((jb.genre, jb.status["genre"], jb.catalogue_at, jb.guest_artists), ("Tech house", "Tech house", 0, {}))
+        self.assertTrue(jb.wake.is_set())
+        ids = {(d, k): (d, k) for d in (1, 2) for k in main.DECK_QUERIES}
+        ids["automix_on"] = "automix_on"
+        vdj.values = {}
+        with mock.patch.object(main.log, "info"):
+            jb.tick(ids)
+        self.assertIn("mylists:/tech-house.subfolders", vdj.searches)
+        self.assertEqual([x["path"] for x in jb.catalogue], ["t1"])
+
+    def test_an_empty_playlist_is_retried_each_minute_not_each_tick(self):
+        vdj = ListVdj([], found=[])
+        jb = jukebox(vdj, [], genres=self.GENRES)
+        ids = {(d, k): (d, k) for d in (1, 2) for k in main.DECK_QUERIES}
+        ids["automix_on"] = "automix_on"
+        vdj.values = {}
+        with mock.patch.object(main.log, "warning") as warn, mock.patch.object(main.log, "info"):
+            jb.tick(ids)
+            jb.tick(ids)
+        self.assertEqual(vdj.searches.count("mylists:/party.subfolders"), 1)
+        self.assertIn("empty or missing", warn.call_args[0][0])
+
+    def test_the_pool_uses_only_this_genres_artists(self):
+        jb = jukebox(ListVdj([]), [s("t1", "Fisher")], genres=self.GENRES)
+        jb.wider["fisher"] = (time.time(), [s("w1", "Fisher")])
+        jb.wider["kimwilde"] = (time.time(), [s("w2", "Kim Wilde")])
+        self.assertEqual([x["path"] for x in jb.pool()], ["t1", "w1"])
 
 
 class GeniusSuggestions(unittest.TestCase):
