@@ -11,7 +11,7 @@ its own name to the Pi and read the queue), JSON only, a small body, same-origin
 and a short socket timeout. On the way out: a CSP that allows only this server's own script and style, no
 caching, and no library paths (songs go by opaque id).
 """
-import ipaddress, json, logging, socketserver, threading, urllib.parse
+import ipaddress, json, logging, socketserver, sys, threading, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import guestpages, guests
 
@@ -179,6 +179,14 @@ class RequestServer(ThreadingHTTPServer):
             super().process_request_thread(request, client_address)
         finally:
             self.slots.release()
+
+    def handle_error(self, request, client_address):
+        """A phone that goes away mid-request (a sign-in pop-up closing, Wi-Fi dropping) isn't an
+        error: 0.8.0 printed a whole traceback for one (2026-11-30 22:30). Anything else still is."""
+        if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
+            log.debug("%s went away mid-request", client_address[0])
+            return
+        super().handle_error(request, client_address)
 
     def server_bind(self):
         # As StatusServer: skip HTTPServer's reverse-DNS lookup of its own address (35 s here)

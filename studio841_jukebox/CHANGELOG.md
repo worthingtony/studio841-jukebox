@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.2 - 2026-11-30
+- **For you stops asking GeniusDJ when it has nothing to give.** On 2026-11-30 LiveFeedback and
+  GeniusDJ gave the same 50 unplayable songs (Pet Shop Boys, all unresolved `search://`) at every
+  song change, all evening, and each read held the app up to ~15 s. Now it stops after 3 song
+  changes in a row with nothing playable, until the app restarts. For you then uses the app's own
+  picks, as it already did whenever they had nothing.
+- **No more dropping songs onto GeniusDJ.** It never seeded GeniusDJ through the Remote
+  (found 2026-11-29). The `genius_seed` option is retired and ignored.
+- **The status page sums For you up in one line** instead of a 10-row table that repeated "same".
+- **A phone that goes away mid-request is no longer logged as an error** (0.8.0 printed a
+  traceback when an iPhone's sign-in pop-up closed).
+
 ## 0.8.1 - 2026-11-30
 - **Text options lose stray spaces at either end** (not the passwords). A `request_url` pasted
   with a leading space put the space into the card's QR 3, where a phone camera may not see a
