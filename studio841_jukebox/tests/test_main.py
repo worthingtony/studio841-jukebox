@@ -685,6 +685,15 @@ class Charts(unittest.TestCase):
         self.assertIn("didn't answer", info.call_args_list[0][0][0])
         self.assertEqual(jb.book.charts_view(), [])
 
+    def test_any_failure_backs_off_without_breaking_the_tick(self):
+        from http.client import IncompleteRead
+        for err in (IncompleteRead(b""), AttributeError("feed shape"), TypeError("x")):
+            jb = self.jb(fail=err)
+            with mock.patch.object(main.log, "info"):
+                jb.refresh_charts(1000)                                  # doesn't raise
+                jb.refresh_charts(1000 + main.CHARTS_EVERY)              # backed off
+            self.assertEqual(len(jb.asked), 1, err)
+
     def test_a_chart_song_can_be_picked(self):
         jb = self.jb()
         jb.book.update([s("now")], {}, connected=True, automix_on=True)
@@ -738,6 +747,28 @@ class Genres(unittest.TestCase):
         with mock.patch.object(main.log, "info"):
             jb.tick(ids)
         self.assertIn("mylists:/tech-house.subfolders", vdj.searches)
+        self.assertEqual([x["path"] for x in jb.catalogue], ["t1"])
+
+    def test_a_switch_during_the_playlist_read_reads_again(self):
+        jb = None
+
+        class Vdj(ListVdj):
+            def folder(self, path, **kw):
+                self.searches.append(path)
+                if path == "mylists:/party.subfolders":
+                    jb.set_genre("Tech house")   # Tony switches while VirtualDJ answers
+                    return [s("p1", "Madonna")]
+                return [s("t1", "Fisher")]
+        vdj = Vdj([])
+        jb = jukebox(vdj, [], genres=self.GENRES)
+        jb.genius_songs = [s("g1", "Erasure")]
+        ids = {(d, k): (d, k) for d in (1, 2) for k in main.DECK_QUERIES}
+        ids["automix_on"] = "automix_on"
+        vdj.values = {}
+        with mock.patch.object(main.log, "info"):
+            jb.tick(ids)
+            self.assertEqual((jb.catalogue_at, jb.genius_songs), (0, []))  # not the 80s list, and read again
+            jb.tick(ids)
         self.assertEqual([x["path"] for x in jb.catalogue], ["t1"])
 
     def test_an_empty_playlist_is_retried_each_minute_not_each_tick(self):
@@ -1009,6 +1040,7 @@ class StatusPageGenre(unittest.TestCase):
             status, data = self.post_bytes(jpeg.encode("latin-1"), "image/jpeg", "/api/logo")
             self.assertEqual((status, json.loads(data)["ok"], self.jb.status["logo"]), (200, True, True))
             self.assertEqual(self.post("", "image/png", path="/api/logo")[0], 200)  # empty: removed
+            self.assertEqual(self.post_bytes(b"", "image/png", "/api/logo")[0], 200)   # Content-Length: 0 sent
         self.assertIsNone(self.jb.logo.get())
 
     def post_bytes(self, body, ctype, path):

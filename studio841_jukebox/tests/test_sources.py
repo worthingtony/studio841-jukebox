@@ -98,6 +98,12 @@ class Charts(unittest.TestCase):
         one = {"feed": {"entry": self.ITUNES["feed"]["entry"][0]}}
         self.assertEqual(len(sources.parse_chart(one)), 1)
 
+    def test_shapes_we_dont_know_give_no_songs(self):
+        for data in (None, [], "x", {"feed": []}, {"feed": "x"}, {"feed": {"results": "x"}},
+                     {"feed": {"results": ["x", 3, None, {"id": 5, "name": ["not", "a", "title"]}]}},
+                     {"feed": {"entry": ["x", {"id": "x", "im:name": "x"}]}}):
+            self.assertEqual(sources.parse_chart(data), [], data)
+
     def test_urls_and_names(self):
         self.assertEqual(sources.chart_url("US"), "https://rss.marketingtools.apple.com/api/v2/us/music/most-played/50/songs.json")
         self.assertEqual(sources.chart_url("GB", "dance"), "https://itunes.apple.com/gb/rss/topsongs/limit=50/genre=17/json")

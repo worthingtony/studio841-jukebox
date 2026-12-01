@@ -185,6 +185,7 @@ class Jukebox:
             self.catalogue_at = 0               # the loop reads the new playlist on its next tick
             self.charts_at = 0                  # and the genre's chart soon after
             self.guest_artists, self.genius_artists = {}, {}  # the last genre's guests' artists
+            self.genius_songs = []              # and LiveFeedback's songs for it
             self.suggest_for = None
         log.info("genre: %s (catalogue %s, chart %s)", g["name"], g["catalogue"], g["chart"] or "none")
         self.changed()
@@ -302,10 +303,14 @@ class Jukebox:
                 self.played[d["path"]] = now
         if now - self.catalogue_at > (CATALOGUE_EVERY if self.catalogue else CATALOGUE_RETRY):
             path = self.opts["catalogue"]
-            self.catalogue, self.catalogue_at = self.vdj.folder(path), now
-            if not self.catalogue:
-                log.warning("the catalogue playlist %s is empty or missing; trying again in a minute", path)
-            self.book.set_catalogue(self.catalogue)
+            songs = self.vdj.folder(path)
+            if self.opts["catalogue"] != path:  # the genre changed while VirtualDJ answered: read again
+                self.catalogue_at = 0
+            else:
+                self.catalogue, self.catalogue_at = songs, now
+                if not songs:
+                    log.warning("the catalogue playlist %s is empty or missing; trying again in a minute", path)
+                self.book.set_catalogue(songs)
         self.decks = decks
         automix = self.clear_skipped(self.vdj.automix())
         automix_on = self.vdj.values.get(ids.get("automix_on"))
@@ -584,7 +589,7 @@ class Jukebox:
         self.charts_at = now
         try:
             found = self.fetch_chart(self.opts["search_country"], chart)
-        except (OSError, ValueError) as e:
+        except Exception as e:  # network, a short read, or a feed in a shape we don't know
             log.info("chart %s: Apple didn't answer (%s); trying again later", name, e)
             self.charts[name] = (now - CHARTS_STALE + WIDER_RETRY, self.charts.get(name, (0, []))[1])
             return
@@ -819,9 +824,11 @@ def make_handler(jukebox):
             if (self.headers.get("Content-Type") or "").split(";")[0].strip() not in logostore.TYPES:
                 return self.send_error(415)
             try:
-                length = int(self.headers.get("Content-Length") or 0)
-            except ValueError:
+                length = int(self.headers["Content-Length"])  # required: 0 removes the logo
+            except (TypeError, ValueError):
                 return self.send_error(411)
+            if length < 0:
+                return self.send_error(400)
             if length > logostore.MAX_BYTES:
                 return self.send(413, json.dumps({"ok": False, "error": "too big"}).encode())
             try:

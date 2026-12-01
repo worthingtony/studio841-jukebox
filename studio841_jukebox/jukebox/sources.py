@@ -76,11 +76,11 @@ TOP_NAME = "Top 50"
 
 def chart_song(tid, artist, title, year=None, album=None):
     tid = str(tid or "")
-    if not tid.isdigit() or not title:
+    if not tid.isdigit() or not isinstance(title, str) or not title:
         return None
-    song = {"id": f"ap:{tid}", "path": f"{APPLE_PREFIX}{tid}", "artist": artist or "", "title": title,
-            "source": "Apple Music"}
-    if album:
+    song = {"id": f"ap:{tid}", "path": f"{APPLE_PREFIX}{tid}", "artist": artist if isinstance(artist, str) else "",
+            "title": title, "source": "Apple Music"}
+    if isinstance(album, str) and album:
         song["album"] = album  # for the live-version filter; not shown
     if year and str(year)[:4].isdigit():
         song["year"] = int(str(year)[:4])
@@ -90,18 +90,22 @@ def chart_song(tid, artist, title, year=None, album=None):
 def parse_chart(data):
     """Apple's chart JSON -> songs. Two formats: the Apple Music feed (feed.results) and the
     older iTunes Store feed (feed.entry, which also does genres)."""
-    feed = (data or {}).get("feed") or {}
+    d = lambda x: x if isinstance(x, dict) else {}  # a feed in a shape we don't know gives no songs
+    feed = d(d(data).get("feed"))
     songs = []
     if "results" in feed:
-        for r in feed["results"] or []:
+        results = feed["results"]
+        for r in (results if isinstance(results, list) else []):
+            r = d(r)
             if r.get("kind") in (None, "songs"):
                 songs.append(chart_song(r.get("id"), r.get("artistName"), r.get("name"), r.get("releaseDate")))
     else:
         entries = feed.get("entry") or []
-        for e in entries if isinstance(entries, list) else [entries]:
-            label = lambda k: ((e.get(k) or {}).get("label") if isinstance(e.get(k), dict) else None)
-            tid = ((e.get("id") or {}).get("attributes") or {}).get("im:id")
-            album = ((e.get("im:collection") or {}).get("im:name") or {}).get("label")
+        for e in (entries if isinstance(entries, list) else [entries]):
+            e = d(e)
+            label = lambda k: d(e.get(k)).get("label")
+            tid = d(d(e.get("id")).get("attributes")).get("im:id")
+            album = d(d(e.get("im:collection")).get("im:name")).get("label")
             songs.append(chart_song(tid, label("im:artist"), label("im:name"), label("im:releaseDate"), album))
     return [s for s in songs if s]
 
