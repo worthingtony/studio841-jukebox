@@ -836,5 +836,19 @@ class StatusPage(unittest.TestCase):
             self.assertIn(link, main.PAGE)
 
 
+class Options(unittest.TestCase):
+    def test_text_options_lose_stray_spaces_but_passwords_dont(self):
+        import os, tempfile, json as j
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            self.addCleanup(os.unlink, f.name)
+            j.dump({"request_url": " http://172.16.0.138:8842/ ", "guest_wifi_ssid": "Guest\n",
+                    "portal_password": " pass word ", "catalogue": "   "}, f)
+        opts = main.load_options(["--options", f.name])
+        self.assertEqual(opts["request_url"], "http://172.16.0.138:8842/")
+        self.assertEqual(opts["guest_wifi_ssid"], "Guest")
+        self.assertEqual(opts["portal_password"], " pass word ")
+        self.assertEqual(opts["catalogue"], main.DEFAULTS["catalogue"])  # blank keeps the default
+
+
 if __name__ == "__main__":
     unittest.main()

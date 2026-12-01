@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.1 - 2026-11-30
+- **Text options lose stray spaces at either end** (not the passwords). A `request_url` pasted
+  with a leading space put the space into the card's QR 3, where a phone camera may not see a
+  link, and HA's device page dropped its "Visit" link.
+
 ## 0.8.0 - 2026-11-30
 - **Phones on the guest Wi-Fi** (Tony, 2026-11-30: the existing guest Wi-Fi, after its captive
   portal's password; homelab `jukebox/APPLY.md` step 2). `phone_networks` is the guest network,
