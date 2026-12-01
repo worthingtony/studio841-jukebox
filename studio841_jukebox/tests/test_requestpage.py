@@ -1,5 +1,6 @@
 """The request page over real HTTP on localhost, against a RequestBook with no VirtualDJ."""
 import http.client, json, threading, unittest
+from unittest import mock
 from jukebox import guests, requestpage
 
 CAT = [{"path": "netsearch://p1", "artist": "Cameo", "title": "Candy", "length": "05:00"},
@@ -205,6 +206,19 @@ class Page(unittest.TestCase):
         r, body = self.pick(guests.song_id("netsearch://p1"), "Ann")  # placed by no loop: pending after wait
         r, body = self.pick(guests.song_id("netsearch://p2"), "Bob")
         self.assertEqual((r.status, json.loads(body)["error"]), (409, "device"))
+
+    def test_a_client_going_away_is_not_an_error(self):
+        import io, sys
+        self.serve()
+        for exc, printed in ((ConnectionResetError(104, "reset"), False), (BrokenPipeError(), False),
+                             (ValueError("a real bug"), True)):
+            err = io.StringIO()
+            try:
+                raise exc
+            except Exception:
+                with mock.patch.object(sys, "stderr", err):
+                    self.srv.handle_error(None, ("192.168.22.141", 53983))
+            self.assertEqual(bool(err.getvalue()), printed, exc)
 
     def test_parse_networks(self):
         nets = requestpage.parse_networks("172.16.0.0/24, 192.168.22.0/24")

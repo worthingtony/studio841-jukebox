@@ -671,8 +671,9 @@ class GeniusSuggestions(unittest.TestCase):
     """For you's first source, at each song change:
     - LiveFeedback (inside GeniusDJ): VirtualDJ fills it by itself a few seconds after a song starts
       playing, from what other DJs played next (manual; Tony pointed at it, 2026-11-29). Read-only.
-    - If it gives nothing playable: GeniusDJ, seeded with the song playing (Tony: "seed geniusdj";
-      0.6.3 found it doesn't follow the song by itself). That's a drop into GeniusDJ's folder."""
+    - If it gives nothing playable: GeniusDJ as it is. Never seeded (0.8.2): a drop through the
+      Remote didn't seed it (2026-11-29).
+    - After GENIUS_GIVE_UP song changes in a row with nothing playable: not read again."""
     LF = [{"path": "netsearch://ap30", "artist": "Erasure", "title": "A Little Respect"},
           {"path": "search://Yazoo Only You", "artist": "Yazoo", "title": "Only You"}]
     GENIUS = [{"path": "netsearch://ap20", "artist": "George Michael", "title": "Monkey"},
@@ -704,20 +705,37 @@ class GeniusSuggestions(unittest.TestCase):
         self.assertEqual(vdj.searches, ["geniusdj:/livefeedback"])
         self.assertFalse(getattr(vdj, "drops", []))
         self.assertEqual([x["path"] for x in jb.genius_songs], ["netsearch://ap30"])  # playable only
-        self.assertEqual(jb.status["genius_watch"][-1]["source"], "LiveFeedback")
+        self.assertEqual(jb.status["genius"]["source"], "LiveFeedback")
 
-    def test_seeds_geniusdj_when_livefeedback_has_nothing(self):
+    def test_reads_geniusdj_as_it_is_when_livefeedback_has_nothing(self):
         jb, vdj = self.jb([])
         self.run_song(jb, vdj)
-        self.assertEqual(vdj.drops, [("geniusdj:", "now")])
+        self.assertFalse(getattr(vdj, "drops", []))  # never seeded
         self.assertEqual(vdj.searches, ["geniusdj:/livefeedback", "geniusdj:"])
         self.assertEqual([x["path"] for x in jb.genius_songs], ["netsearch://ap20", "netsearch://ap21"])
 
-    def test_seeding_off_reads_geniusdj_as_it_is(self):
-        jb, vdj = self.jb([], genius_seed=False)
-        self.run_song(jb, vdj)
-        self.assertFalse(getattr(vdj, "drops", []))
-        self.assertEqual(vdj.searches, ["geniusdj:/livefeedback", "geniusdj:"])
+    def test_gives_up_after_three_song_changes_with_nothing_playable(self):
+        unplayable = [{"path": "search://Pet Shop Boys The Pop Kids", "artist": "Pet Shop Boys", "title": "The Pop Kids"}]
+        jb, vdj = self.jb([], genius=unplayable)
+        for n in range(main.GENIUS_GIVE_UP + 1):
+            jb.genius_for = f"song {n}"  # a new song each time
+            self.run_song(jb, vdj, at=1000 + 100 * n)
+        reads = 2 * main.GENIUS_GIVE_UP  # LiveFeedback then GeniusDJ, at each of the first three
+        self.assertEqual(len(vdj.searches), reads)
+        g = jb.status["genius"]
+        self.assertEqual((g["source"], g["playable"], g["same"], g["misses"], g["stopped"]),
+                         ("GeniusDJ", 0, main.GENIUS_GIVE_UP, main.GENIUS_GIVE_UP, True))
+
+    def test_something_playable_resets_the_count(self):
+        jb, vdj = self.jb([], genius=[])
+        for n in range(main.GENIUS_GIVE_UP - 1):
+            jb.genius_for = f"song {n}"
+            self.run_song(jb, vdj, at=1000 + 100 * n)
+        self.assertEqual(jb.genius_misses, main.GENIUS_GIVE_UP - 1)
+        jb.genius_for = "song x"
+        with mock.patch.object(vdj, "folder", side_effect=lambda path, **kw: self.LF if "livefeedback" in path else []):
+            self.run_song(jb, vdj, at=5000)
+        self.assertEqual((jb.genius_misses, jb.status["genius"]["stopped"]), (0, False))
 
     def test_an_error_is_logged_not_raised(self):
         jb, vdj = self.jb(TimeoutError("no listing"), genius=TimeoutError("no listing"))
@@ -834,6 +852,7 @@ class StatusPage(unittest.TestCase):
         self.assertEqual((snap["request_port"], snap["request_url"]), (8842, "http://172.16.0.138:8842/"))
         for link in ("'welcome'", "'qr'", "request page"):
             self.assertIn(link, main.PAGE)
+        self.assertNotIn("genius_watch", main.PAGE)  # one line now, not the 0.7 table
 
 
 class Options(unittest.TestCase):
