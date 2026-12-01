@@ -52,8 +52,11 @@ def _step(n, title, middle, sub):
 MISSING = '<p class="qr-missing">QR codes need segno, which isn\'t installed.</p>'
 
 
-def card(ssid, portal_password, url):
-    """The /qr card. No ssid: only the request page's code."""
+LOGO = '<img class="logo logo-big" src="logo" alt="Studio 841">'
+
+
+def card(ssid, portal_password, url, logo=False):
+    """The /qr card. No ssid: only the request page's code. logo: show the uploaded logo."""
     if not ssid:
         steps = [_step("1", "Scan to request songs", svg(url) or MISSING, url)]
         note = '<p class="quiet">No guest Wi-Fi is set (the guest_wifi_ssid option).</p>'
@@ -65,11 +68,11 @@ def card(ssid, portal_password, url):
                        "Then tap Request a song on the welcome page."),
                  _step("3", "Already on our Wi\u2011Fi?", svg(url) or MISSING, f"Scan to request songs, or open {url}")]
         note = ""
-    return _doc("qr-body", '<h1 class="mark">Studio 841 Jukebox</h1>'
+    return _doc("qr-body", (LOGO if logo else "") + '<h1 class="mark">Studio 841 Jukebox</h1>'
                 f'<div class="qr-cards">{"".join(steps)}</div>{note}')
 
 
-def welcome(state, reasons):
+def welcome(state, reasons, logo=False):
     """The portal's welcome page. state: RequestBook.state(); reasons: its MESSAGES."""
     now = state.get("now")
     if state.get("open"):
@@ -79,5 +82,5 @@ def welcome(state, reasons):
                    '<p class="quiet">Closed this page? Scan the jukebox code on the card to come back.</p>')
     else:
         jukebox = f'<p class="quiet">{html.escape(reasons.get(state.get("reason"), ""))}</p>'
-    return _doc("welcome-body", '<h1 class="mark">Welcome to Studio 841</h1>'
+    return _doc("welcome-body", (LOGO if logo else "") + '<h1 class="mark">Welcome to Studio 841</h1>'
                 f'<p class="welcome-line">You\'re online.</p>{jukebox}')

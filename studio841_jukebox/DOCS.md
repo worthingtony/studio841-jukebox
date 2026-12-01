@@ -57,6 +57,10 @@ Guests pick songs on the **request page**, on the app's own port, not through HA
 2. **The kiosk:** an iPad on the house Wi-Fi, Safari on the page, locked with **Guided Access**
    (Settings → Accessibility). It asks a first name on every pick and clears itself after 90 s.
 
+**The logo:** upload the venue's logo on the Jukebox panel ("Logo for the guest pages"). A
+white-on-black version looks best: it blends into the dark pages, and the printed card turns it
+black on white. PNG, JPEG or WebP, up to 2 MB. It's kept in the app's own storage.
+
 The page has three tabs: **For you** (songs that go well with what's playing), **Charts**
 (Apple Music's Top 50, plus the genre's chart if it has one; from Apple's public chart feeds,
 read every 2 hours) and **Party list**. Searching hides them.

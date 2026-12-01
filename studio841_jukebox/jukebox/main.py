@@ -13,7 +13,7 @@ Options come from /data/options.json (the HA app) or --options FILE.
 import collections, json, logging, os, re, signal, sys, threading, time
 import socketserver
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from . import __version__, flow, guests, planner, sources
+from . import __version__, flow, guests, logostore, planner, sources
 from .vdjremote import VdjRemote, ZeroconfAdvertiser, DnsSdAdvertiser
 
 log = logging.getLogger("jukebox")
@@ -142,6 +142,8 @@ class Jukebox:
         self.genius_artists = {}  # artist key -> name, from those suggestions: searched for the wider pool too
         self.history = collections.deque(maxlen=60)  # songs that played, in order (they leave the list)
         self.last_playing = None  # the song playing at the last GeniusDJ read, and what it held
+        self.logo = logostore.Logo(opts.get("data_dir") or "/data")  # for the guest pages; uploaded on this page
+        self.status["logo"] = bool(self.logo.get())
         self.mqtt = None      # MqttBridge, when there is an MQTT login
         self.wake = threading.Event()  # a guest picked: tick now, not in 3 s
         self.clear_asked = False        # HA's "Clear skipped songs" button was pressed
@@ -733,7 +735,9 @@ PAGE = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="wi
 <title>Studio 841 Jukebox</title>
 <style>body{font:15px system-ui;margin:16px;background:#111;color:#eee}td{padding:2px 8px}
 .ok{color:#6c6}.bad{color:#e66}h2{font-size:16px;margin-top:20px}</style>
-<h1>Studio 841 Jukebox</h1><p id="g"></p><div id="s">loading…</div>
+<h1>Studio 841 Jukebox</h1><p id="g"></p>
+<p>Logo for the guest pages (a white-on-black version looks best): <input type="file" id="lf" accept="image/png,image/jpeg,image/webp"> <button type="button" id="lr" hidden>Remove</button> <span id="lm"></span></p>
+<div id="s">loading…</div>
 <script>
 function genre(s){const g=document.getElementById('g'),names=s.genres||[];if(!names.length){g.textContent='';return;}
 let sel=g.querySelector('select');const k=names.join('|');
@@ -742,7 +746,12 @@ for(const n of names){const o=document.createElement('option');o.value=n;o.textC
 sel.onchange=async()=>{sel.disabled=true;try{await fetch('api/genre',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({genre:sel.value})});}finally{sel.disabled=false;load();}};
 g.appendChild(sel);g.dataset.k=k;}
 if(document.activeElement!==sel)sel.value=s.genre||names[0];}
-async function load(){const s=await (await fetch('api/status')).json();genre(s);const e=x=>String(x??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function sendLogo(body,type){const m=document.getElementById('lm');m.textContent='saving…';
+try{const r=await fetch('api/logo',{method:'POST',headers:{'Content-Type':type},body:body});const j=await r.json().catch(()=>({}));m.textContent=r.ok?'saved':'not saved: '+(j.error||r.status);}
+catch(err){m.textContent='not saved';}load();}
+document.getElementById('lf').onchange=e=>{const f=e.target.files[0];if(f)sendLogo(f,f.type);};
+document.getElementById('lr').onclick=()=>sendLogo('','image/png');
+async function load(){const s=await (await fetch('api/status')).json();genre(s);document.getElementById('lr').hidden=!s.logo;const e=x=>String(x??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let h=`<p class="${s.connected?'ok':'bad'}">${s.connected?'VirtualDJ connected':'VirtualDJ not connected'} · updated ${e(s.updated)} · autopilot ${s.autopilot?'on':'off'} · requests ${s.requests?'open':'closed'} · catalogue ${s.catalogue} songs · autopilot can choose from ${s.pool}</p>`;
 let g=s.request_url||`http://${location.hostname}:${s.request_port}/`;if(!g.endsWith('/'))g+='/';const a=(p,t)=>`<a href="${e(g+p)}" target="_blank" rel="noopener">${t}</a>`;
 h+=`<p>Guest pages: ${a('','request page')} · ${a('welcome','welcome page')} · ${a('qr','printable card')}</p>`;
@@ -776,6 +785,12 @@ def make_handler(jukebox):
                 return
             if self.path.rstrip("/").endswith("/api/status") or self.path == "/api/status":
                 self.send(200, json.dumps(jukebox.snapshot()).encode())
+            elif self.path.rstrip("/").endswith("/api/logo"):
+                logo = jukebox.logo.get()
+                if logo:
+                    self.send(200, *logo)
+                else:
+                    self.send_error(404)
             else:
                 self.send(200, PAGE.encode(), "text/html; charset=utf-8")
 
@@ -784,6 +799,8 @@ def make_handler(jukebox):
             and JSON only: a form on another site can't send JSON, so it can't post this."""
             if self.client_address[0] not in INGRESS_PEERS:
                 return self.send_error(403)
+            if self.path.rstrip("/").endswith("/api/logo"):
+                return self.post_logo()
             if not self.path.rstrip("/").endswith("/api/genre"):
                 return self.send_error(404)
             if (self.headers.get("Content-Type") or "").split(";")[0].strip() != "application/json":
@@ -795,6 +812,32 @@ def make_handler(jukebox):
                 data = None
             ok = isinstance(data, dict) and jukebox.set_genre(data.get("genre"))
             self.send(200 if ok else 400, json.dumps({"ok": bool(ok), "genre": jukebox.genre}).encode())
+
+        def post_logo(self):
+            """The logo for the guest pages: the image's own bytes, typed as an image (a form can't
+            send that cross-site without asking first). An empty body removes it."""
+            if (self.headers.get("Content-Type") or "").split(";")[0].strip() not in logostore.TYPES:
+                return self.send_error(415)
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                return self.send_error(411)
+            if length > logostore.MAX_BYTES:
+                return self.send(413, json.dumps({"ok": False, "error": "too big"}).encode())
+            try:
+                if length == 0:
+                    jukebox.logo.remove()
+                    err = None
+                else:
+                    err = jukebox.logo.save(self.rfile.read(length))
+            except OSError as e:
+                log.warning("logo: %s", e)
+                err = "couldn't be saved"
+            with jukebox.lock:
+                jukebox.status["logo"] = bool(jukebox.logo.get())
+            if not err:
+                log.info("logo %s (from the Jukebox panel)", "removed" if length == 0 else f"saved, {length} bytes")
+            self.send(400 if err else 200, json.dumps({"ok": not err, "error": err}).encode())
 
         def log_message(self, *a):
             pass
@@ -822,7 +865,7 @@ def start_request_page(jb, opts):
     qr = (opts["guest_wifi_ssid"], opts["portal_password"], opts["request_url"])
     try:
         srv = requestpage.RequestServer(("0.0.0.0", opts["request_port"]),
-                                        requestpage.make_handler(jb.book, networks, phones=phones, qr=qr))
+                                        requestpage.make_handler(jb.book, networks, phones=phones, qr=qr, logo=jb.logo))
     except OSError as e:  # port taken: the jukebox carries on without guest picks
         log.error("request page on :%d: %s - no request page", opts["request_port"], e)
         return None

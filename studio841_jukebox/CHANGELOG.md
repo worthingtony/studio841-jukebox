@@ -18,6 +18,12 @@
   that genre (e.g. **Top Dance**). One fetch every 30 s at most, each chart every 2 hours, with
   an 8 s timeout. Their ids are Apple track ids, so a pick plays like any Apple Music pick.
   Live versions are left out.
+- **The venue's logo on the guest pages.** Upload it on the Jukebox panel ("Logo for the guest
+  pages"): PNG, JPEG or WebP, up to 2 MB, checked by its first bytes. It's kept in the app's own
+  `/data`, not in this repo. The request page, the welcome page and the card show it. On the dark
+  pages a white-on-black logo blends in with no box around it (`mix-blend-mode: screen`), and the
+  printed card shows it black on white. The panel's upload is ingress-only, like the rest of it,
+  and takes only image types: a form on another site can't send those.
 
 ## 0.8.2 - 2026-11-30
 - **For you stops asking GeniusDJ when it has nothing to give.** On 2026-11-30 LiveFeedback and

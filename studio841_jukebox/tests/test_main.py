@@ -995,6 +995,31 @@ class StatusPageGenre(unittest.TestCase):
             self.assertEqual(self.post("[" * 2000)[0], 400)
         self.assertEqual(self.jb.genre, "80s")
 
+    def test_logo_upload_ingress_only_images_only(self):
+        import tempfile
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        from jukebox import logostore
+        self.jb.logo = logostore.Logo(folder.name)
+        jpeg = "\xff\xd8\xff\xe0" + "\x00" * 20
+        with mock.patch.object(main.log, "info"):
+            self.assertEqual(self.post("<svg/>", "image/svg+xml", path="/api/logo")[0], 415)
+            self.assertEqual(self.post("<html>", "image/png", path="/api/logo")[0], 400)  # says PNG, isn't
+            self.assertFalse(self.jb.status["logo"])
+            status, data = self.post_bytes(jpeg.encode("latin-1"), "image/jpeg", "/api/logo")
+            self.assertEqual((status, json.loads(data)["ok"], self.jb.status["logo"]), (200, True, True))
+            self.assertEqual(self.post("", "image/png", path="/api/logo")[0], 200)  # empty: removed
+        self.assertIsNone(self.jb.logo.get())
+
+    def post_bytes(self, body, ctype, path):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=5)
+        c.request("POST", path, body=body, headers={"Content-Type": ctype})
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        return r.status, data
+
     def test_the_page_has_the_picker(self):
         self.assertIn("api/genre", main.PAGE)
         self.assertIn('id="g"', main.PAGE)

@@ -55,10 +55,12 @@ def allowed(ip, networks):
     return any(addr in n for n in networks)
 
 
-def make_handler(book, networks, wait=PICK_WAIT, phones=(), qr=None):
+def make_handler(book, networks, wait=PICK_WAIT, phones=(), qr=None, logo=None):
     """phones: networks whose clients are phones (each gets its own cap, and remembers the
     guest's name); the rest are kiosks. qr: (guest Wi-Fi name, portal password, request page URL)
-    for the /qr card, which only non-phone clients get, since it prints the portal password."""
+    for the /qr card, which only non-phone clients get, since it prints the portal password.
+    logo: a logostore.Logo, served at /logo and shown on the pages when it holds one."""
+    has_logo = lambda: bool(logo and logo.get())
     class Handler(BaseHTTPRequestHandler):
         server_version, sys_version = "jukebox", ""
         timeout = 10  # a client that stalls mid-request doesn't hold a thread for long
@@ -91,7 +93,14 @@ def make_handler(book, networks, wait=PICK_WAIT, phones=(), qr=None):
                 return
             path = urllib.parse.urlsplit(self.path).path
             if path in ("/", "/index.html"):
-                self.send(200, PAGE.encode(), "text/html; charset=utf-8")
+                page = PAGE.replace(MARK, LOGO_MARK) if has_logo() else PAGE
+                self.send(200, page.encode(), "text/html; charset=utf-8")
+            elif path == "/logo":
+                image = logo.get() if logo else None
+                if image:
+                    self.send(200, *image)
+                else:
+                    self.refuse(404)
             elif path == "/app.js":
                 self.send(200, SCRIPT.encode(), "text/javascript; charset=utf-8")
             elif path == "/app.css":
@@ -99,11 +108,13 @@ def make_handler(book, networks, wait=PICK_WAIT, phones=(), qr=None):
             elif path == "/api/state":
                 self.send(200, dict(book.state(), phone=self.phone()))
             elif path == "/welcome":
-                self.send(200, guestpages.welcome(book.state(), guests.MESSAGES).encode(), "text/html; charset=utf-8")
+                self.send(200, guestpages.welcome(book.state(), guests.MESSAGES, logo=has_logo()).encode(),
+                          "text/html; charset=utf-8")
             elif path == "/qr" and not self.phone():
                 ssid, portal_password, url = qr or ("", "", "")
                 url = url or f"http://{self.headers.get('Host')}/"
-                self.send(200, guestpages.card(ssid, portal_password, url).encode(), "text/html; charset=utf-8")
+                self.send(200, guestpages.card(ssid, portal_password, url, logo=has_logo()).encode(),
+                          "text/html; charset=utf-8")
             elif path == "/api/songs":
                 self.send(200, book.songs_view())
             elif path == "/api/charts":
@@ -193,6 +204,10 @@ class RequestServer(ThreadingHTTPServer):
         socketserver.TCPServer.server_bind(self)
         self.server_name, self.server_port = "jukebox", self.server_address[1]
 
+
+MARK = '<h1 class="mark">Studio 841 Jukebox</h1>'
+LOGO_MARK = ('<h1 class="mark mark-logo"><img class="logo logo-head" src="logo" alt="Studio 841">'
+             '<span>Jukebox</span></h1>')
 
 PAGE = """<!doctype html>
 <html lang="en">
@@ -577,6 +592,13 @@ button, input { font: inherit; color: inherit; }
   .qr-password { background: #fff; color: #000; border: 2px solid #000; padding: 8px; font-size: 28px; }
   .qr-blank::after { border-bottom-color: #000; }
 }
+
+/* The venue's logo (uploaded on the Jukebox panel): white on black, blended into the dark pages */
+.logo { display: block; height: auto; mix-blend-mode: screen; }
+.logo-big { width: min(300px, 70vw); margin: 0 auto 20px; }
+.mark-logo { display: flex; align-items: center; gap: 14px; }
+.logo-head { height: 56px; width: auto; }
+@media print { .logo { filter: invert(1); mix-blend-mode: multiply; } }
 
 /* /welcome: where the guest Wi-Fi's sign-in lands, inside the phone's pop-up */
 .welcome-body { max-width: 32rem; margin: 0 auto; padding: 48px 24px; text-align: center; }
