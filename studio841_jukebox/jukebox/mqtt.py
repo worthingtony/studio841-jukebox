@@ -1,7 +1,7 @@
 """
 Home Assistant entities through MQTT discovery: VirtualDJ connected, Automix running, now
-playing, up next, the queue (with who picked what), Ran out of songs, and the Autopilot and
-Requests switches.
+playing, up next, the queue (with who picked what), Ran out of songs, the Autopilot and
+Requests switches, and the Genre select when genres are set.
 
 The app logs in as its own Mosquitto user. The broker's ACL limits that user to studio841/#
 and this app's discovery topics (Tony, 2026-10-26): other apps' lock and alarm command topics
@@ -25,6 +25,8 @@ QUEUE = f"{BASE}/queue"             # the queue's attributes
 AUTOPILOT_SET = f"{BASE}/autopilot/set"
 REQUESTS_SET = f"{BASE}/requests/set"
 CLEAR_PRESS = f"{BASE}/clear_skipped/press"  # button: take the skipped songs out of Automix
+GENRE_SET = f"{BASE}/genre/set"     # select: the night's genre, by name (0.9.0)
+MAX_GENRE = 40                      # a genre name is an option the app set; anything longer isn't one
 HA_STATUS = "homeassistant/status"  # HA's birth message: publish discovery again
 MAX_STATE = 255                     # HA's limit for a sensor state
 
@@ -45,9 +47,10 @@ def song_name(song):
     return name[:MAX_STATE]
 
 
-def discovery(version, url=""):
+def discovery(version, url="", genres=()):
     """[(topic, payload)] that create the entities, under one device. url: the request page, which
-    HA links from the device's page (its "Visit" link; Tony, 2026-11-30)."""
+    HA links from the device's page (its "Visit" link; Tony, 2026-11-30). genres: the genre names,
+    for a Genre select; none, no select."""
     device = {"identifiers": [NODE], "name": "Studio 841 Jukebox", "manufacturer": "worthingtony",
               "model": "VirtualDJ Remote bridge", "sw_version": version}
     if url.startswith(("http://", "https://")):
@@ -88,7 +91,11 @@ def discovery(version, url=""):
                json_attributes_topic=STATE,
                json_attributes_template="{{ {'reason': value_json.ran_out, "
                                         "'catalogue': value_json.catalogue} | tojson }}"),
-    ]
+    ] + ([
+        # The night's genre (Tony, 2026-11-30: "80s or tech-house"): steers what's added next
+        entity("select", "genre", "Genre", icon="mdi:music-box-multiple", command_topic=GENRE_SET,
+               options=list(genres), value_template="{{ value_json.genre }}"),
+    ] if genres else [])
 
 
 def payloads(status):
@@ -105,6 +112,7 @@ def payloads(status):
     state = {"connected": connected, "automix_on": bool(status.get("automix_on")),
              "autopilot": bool(status.get("autopilot")), "requests": bool(status.get("requests")),
              "ran_out": status.get("ran_out"), "catalogue": status.get("catalogue") or 0,
+             "genre": status.get("genre") or "",
              "now_playing": song_name(now) if connected else "",
              "up_next": song_name(automix[1]) if connected and len(automix) > 1 else "",
              "queue": max(0, (status.get("automix_count") or 0) - 1) if connected else 0}
@@ -131,10 +139,11 @@ class MqttBridge:
     """Connects in the background and reconnects on its own. publish() sends only what changed."""
 
     def __init__(self, opts, version, on_autopilot, on_acl=lambda result: None, on_requests=lambda on: None,
-                 on_clear=lambda: None):
+                 on_clear=lambda: None, on_genre=lambda name: None, genres=()):
         import paho.mqtt.client as mqtt  # here, so the tests don't need paho
         self.version, self.on_acl, self.on_clear = version, on_acl, on_clear
         self.url = opts.get("request_url") or ""
+        self.on_genre, self.genres = on_genre, list(genres)
         self.switches = {AUTOPILOT_SET: on_autopilot, REQUESTS_SET: on_requests}
         self.sent, self.lock = {}, threading.Lock()
         self.checking, self.outside = False, []
@@ -154,7 +163,7 @@ class MqttBridge:
             log.warning("MQTT login refused: %s", reason)
             return
         log.info("MQTT connected")
-        client.subscribe([(AUTOPILOT_SET, 0), (REQUESTS_SET, 0), (CLEAR_PRESS, 0), (HA_STATUS, 0)])
+        client.subscribe([(AUTOPILOT_SET, 0), (REQUESTS_SET, 0), (CLEAR_PRESS, 0), (GENRE_SET, 0), (HA_STATUS, 0)])
         self._start_acl_check()
         self._announce()
         with self.lock:
@@ -163,7 +172,7 @@ class MqttBridge:
             self._send(topic, payload)
 
     def _announce(self):
-        for topic, payload in discovery(self.version, self.url):
+        for topic, payload in discovery(self.version, self.url, self.genres):
             self.client.publish(topic, payload, retain=True)
         self.client.publish(STATUS, "online", retain=True)
 
@@ -206,6 +215,8 @@ class MqttBridge:
             self._announce()
         elif msg.topic == CLEAR_PRESS and msg.payload.strip().upper() == b"PRESS":
             self.on_clear()
+        elif msg.topic == GENRE_SET and self.genres and 0 < len(msg.payload) <= MAX_GENRE:
+            self.on_genre(msg.payload.decode(errors="replace"))  # set_genre checks the name
         elif msg.topic in self.switches:
             on = switch_command(msg.payload)
             if on is not None:

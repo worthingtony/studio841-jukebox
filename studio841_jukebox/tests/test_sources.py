@@ -72,5 +72,52 @@ class Apple(unittest.TestCase):
         self.assertEqual(sources.search_terms(song), "Whitney Houston I Wanna Dance with Somebody")
 
 
+class Charts(unittest.TestCase):
+    """Apple's chart feeds (0.9.0), in the two shapes Apple serves them (read 2026-11-30)."""
+    MUSIC = {"feed": {"title": "Top Songs", "results": [
+        {"id": "585972803", "kind": "songs", "artistName": "Mariah Carey", "name": "All I Want for Christmas Is You",
+         "releaseDate": "1994-10-28"},
+        {"id": "not-a-number", "kind": "songs", "artistName": "X", "name": "Y"},
+        {"id": "123", "kind": "albums", "artistName": "X", "name": "An album"}]}}
+    ITUNES = {"feed": {"title": {"label": "iTunes Store: Top Songs in Dance"}, "entry": [
+        {"id": {"attributes": {"im:id": "6824538714"}}, "im:name": {"label": "BAD TIMES"},
+         "im:artist": {"label": "Imael Angel & Cali Bee"}, "im:releaseDate": {"label": "2026-03-30T00:00:00-07:00"},
+         "im:collection": {"im:name": {"label": "BAD TIMES - Single"}}}]}}
+
+    def test_the_apple_music_feed(self):
+        self.assertEqual(sources.parse_chart(self.MUSIC), [
+            {"id": "ap:585972803", "path": "netsearch://ap585972803", "artist": "Mariah Carey",
+             "title": "All I Want for Christmas Is You", "source": "Apple Music", "year": 1994}])
+
+    def test_the_itunes_genre_feed(self):
+        self.assertEqual(sources.parse_chart(self.ITUNES), [
+            {"id": "ap:6824538714", "path": "netsearch://ap6824538714", "artist": "Imael Angel & Cali Bee",
+             "title": "BAD TIMES", "source": "Apple Music", "album": "BAD TIMES - Single", "year": 2026}])
+
+    def test_one_entry_is_not_a_list(self):
+        one = {"feed": {"entry": self.ITUNES["feed"]["entry"][0]}}
+        self.assertEqual(len(sources.parse_chart(one)), 1)
+
+    def test_shapes_we_dont_know_give_no_songs(self):
+        for data in (None, [], "x", {"feed": []}, {"feed": "x"}, {"feed": {"results": "x"}},
+                     {"feed": {"results": ["x", 3, None, {"id": 5, "name": ["not", "a", "title"]}]}},
+                     {"feed": {"entry": ["x", {"id": "x", "im:name": "x"}]}}):
+            self.assertEqual(sources.parse_chart(data), [], data)
+
+    def test_urls_and_names(self):
+        self.assertEqual(sources.chart_url("US"), "https://rss.marketingtools.apple.com/api/v2/us/music/most-played/50/songs.json")
+        self.assertEqual(sources.chart_url("GB", "dance"), "https://itunes.apple.com/gb/rss/topsongs/limit=50/genre=17/json")
+        self.assertEqual((sources.chart_name(), sources.chart_name("r-and-b")), ("Top 50", "Top R&B"))
+
+    def test_fetch_uses_the_given_http(self):
+        asked = []
+
+        def http(url, timeout):
+            asked.append((url, timeout))
+            return json.dumps(self.MUSIC).encode()
+        self.assertEqual(len(sources.fetch_chart("US", http=http)), 1)
+        self.assertEqual(asked[0][1], 8)
+
+
 if __name__ == "__main__":
     unittest.main()

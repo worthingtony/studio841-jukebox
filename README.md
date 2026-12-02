@@ -27,7 +27,8 @@ decisions and the protocol evidence live in
 | 0.7.0 | Request page tabs: For you, Charts (VirtualDJ's chart lists), Party list |
 | 0.7.1-0.7.4 | LiveFeedback for For you; artist gap 10; only playable sources; Clear skipped songs button |
 | 0.8.0-0.8.2 | **Phones on the guest Wi-Fi:** a welcome page after the portal password, a printable `/qr` card, a cap per phone, names remembered; links from HA; For you stops asking GeniusDJ when it has nothing |
-| next | TV page; charts that answer |
+| 0.9.0 | **Genres** (switch from HA or the Jukebox panel); **Charts from Apple** (Top 50, plus the genre's chart); the venue's **logo** on the guest pages |
+| next | TV page |
 
 ## Install
 Settings → Apps → App store → ⋮ → Repositories → add `https://github.com/worthingtony/studio841-jukebox`,

@@ -8,13 +8,13 @@ CAT = [{"path": "netsearch://p1", "artist": "Cameo", "title": "Candy", "length":
 
 
 class Page(unittest.TestCase):
-    def serve(self, networks="127.0.0.0/8", wait=2, phones="", qr=None):
+    def serve(self, networks="127.0.0.0/8", wait=2, phones="", qr=None, logo=None):
         self.book = guests.RequestBook()
         self.book.set_catalogue(CAT)
         self.book.set_open(True)
         self.book.update([{"path": "now", "artist": "A", "title": "B"}], {}, connected=True, automix_on=True)
         handler = requestpage.make_handler(self.book, requestpage.parse_networks(networks), wait=wait,
-                                           phones=requestpage.parse_networks(phones), qr=qr)
+                                           phones=requestpage.parse_networks(phones), qr=qr, logo=logo)
         self.srv = requestpage.RequestServer(("127.0.0.1", 0), handler)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.addCleanup(self.srv.server_close)
@@ -206,6 +206,22 @@ class Page(unittest.TestCase):
         r, body = self.pick(guests.song_id("netsearch://p1"), "Ann")  # placed by no loop: pending after wait
         r, body = self.pick(guests.song_id("netsearch://p2"), "Bob")
         self.assertEqual((r.status, json.loads(body)["error"]), (409, "device"))
+
+    def test_the_logo_only_when_there_is_one(self):
+        import tempfile
+        from jukebox import logostore
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        logo = logostore.Logo(folder.name)
+        self.serve(logo=logo)
+        self.assertEqual(self.request("GET", "/logo")[0].status, 404)
+        for path in ("/", "/welcome", "/qr"):
+            self.assertNotIn(b'src="logo"', self.request("GET", path)[1], path)
+        logo.save(b"\xff\xd8\xff\xe0" + b"\x00" * 20)
+        r, body = self.request("GET", "/logo")
+        self.assertEqual((r.status, r.getheader("Content-Type"), body[:3]), (200, "image/jpeg", b"\xff\xd8\xff"))
+        for path in ("/", "/welcome", "/qr"):
+            self.assertIn(b'src="logo"', self.request("GET", path)[1], path)
 
     def test_a_client_going_away_is_not_an_error(self):
         import io, sys

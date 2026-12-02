@@ -50,6 +50,15 @@ class Mqtt(unittest.TestCase):
         self.assertNotIn("configuration_url", device(""))
         self.assertNotIn("configuration_url", device("javascript:alert(1)"))
 
+    def test_a_genre_select_only_with_genres(self):
+        self.assertNotIn("studio841_jukebox_genre", [json.loads(p)["unique_id"] for _, p in mqtt.discovery("x")])
+        found = {json.loads(p)["unique_id"]: (t, json.loads(p)) for t, p in mqtt.discovery("x", genres=["80s", "Tech house"])}
+        topic, cfg = found["studio841_jukebox_genre"]
+        self.assertEqual((cfg["options"], cfg["command_topic"]), (["80s", "Tech house"], mqtt.GENRE_SET))
+        for t in (topic, cfg["command_topic"]):
+            self.assertRegex(t, ALLOWED)
+        self.assertEqual(json.loads(mqtt.payloads({"genre": "80s"})[mqtt.STATE])["genre"], "80s")
+
     def test_the_button_has_no_state(self):
         cfg = {json.loads(p)["unique_id"]: json.loads(p) for _, p in mqtt.discovery("x")}["studio841_jukebox_clear_skipped"]
         self.assertNotIn("state_topic", cfg)
@@ -71,7 +80,7 @@ class Mqtt(unittest.TestCase):
         p = mqtt.payloads(status)
         state = json.loads(p[mqtt.STATE])
         self.assertEqual(state, {"connected": True, "automix_on": True, "autopilot": True, "requests": False,
-                                 "ran_out": None, "catalogue": 0,
+                                 "ran_out": None, "catalogue": 0, "genre": "",
                                  "now_playing": "Cameo - Candy", "up_next": "Madonna - Holiday", "queue": 6})
         now = json.loads(p[mqtt.NOW])
         self.assertEqual((now["bpm"], now["key"], now["position"]), (112.0, "C#", 0.29))

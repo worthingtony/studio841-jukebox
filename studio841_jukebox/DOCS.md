@@ -9,6 +9,23 @@ Drives VirtualDJ's Automix from Home Assistant by posing as a **VirtualDJ Remote
 
 ## Options
 - **catalogue** - the curated playlist, as a VirtualDJ folder path: `mylists:/<name>.subfolders`.
+- **genres** and **genre** - optional. Genres (vibes) to switch between during the night, from
+  HA's **Genre** select or the Jukebox panel. Each has a **name**, its own **catalogue** playlist,
+  and optionally a **chart** (`dance`, `electronic`, `pop`, `hip-hop`, `alternative`, `rock`,
+  `r-and-b`, `country` or `latin`) for the Charts tab. With genres set, the genre's catalogue
+  replaces the catalogue option. **genre** is the one to start with; blank means the first.
+  Switching changes what autopilot adds next, which artists it searches, For you and Charts.
+  Songs already queued stay, and guests can still search for any song. For example:
+
+  ```yaml
+  genres:
+    - name: 80s
+      catalogue: mylists:/party.subfolders
+    - name: Tech house
+      catalogue: mylists:/tech-house.subfolders
+      chart: dance
+  genre: 80s
+  ```
 - **autopilot** - off by default. On, it keeps **runway** songs queued, adding catalogue songs
   that flow from the last one. It only ever adds; it never removes or reorders.
 - **autopilot_artists** - on by default. Autopilot also picks other songs by the catalogue's
@@ -40,8 +57,13 @@ Guests pick songs on the **request page**, on the app's own port, not through HA
 2. **The kiosk:** an iPad on the house Wi-Fi, Safari on the page, locked with **Guided Access**
    (Settings → Accessibility). It asks a first name on every pick and clears itself after 90 s.
 
+**The logo:** upload the venue's logo on the Jukebox panel ("Logo for the guest pages"). A
+white-on-black version looks best: it blends into the dark pages, and the printed card turns it
+black on white. PNG, JPEG or WebP, up to 2 MB. It's kept in the app's own storage.
+
 The page has three tabs: **For you** (songs that go well with what's playing), **Charts**
-(VirtualDJ's chart lists, songs it can play) and **Party list**. Searching hides them.
+(Apple Music's Top 50, plus the genre's chart if it has one; from Apple's public chart feeds,
+read every 2 hours) and **Party list**. Searching hides them.
 
 What guests can do:
 - Search for **any song** in Apple's catalogue (with **open_search** on), or pick from the

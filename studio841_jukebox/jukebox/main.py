@@ -13,13 +13,16 @@ Options come from /data/options.json (the HA app) or --options FILE.
 import collections, json, logging, os, re, signal, sys, threading, time
 import socketserver
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from . import __version__, flow, guests, planner, sources
+from . import __version__, flow, guests, logostore, planner, sources
 from .vdjremote import VdjRemote, ZeroconfAdvertiser, DnsSdAdvertiser
 
 log = logging.getLogger("jukebox")
 
 DEFAULTS = {"remote_name": "Studio 841 Jukebox", "remote_port": 4250, "status_port": 8841,  # = ingress_port; 8099 is taken on the Pi
             "catalogue": "mylists:/party.subfolders", "autopilot": False, "runway": 6,
+            # Genres (vibes): each names a catalogue playlist and, optionally, an Apple chart (#26).
+            # None set: the catalogue option alone, as before 0.9.0
+            "genres": [], "genre": "",
             "history_hours": 3, "log_level": "info",
             # The request page: its own port on the host, open to these networks only
             "requests": False, "request_port": 8842, "request_networks": "172.16.0.0/24",
@@ -50,9 +53,13 @@ WIDER_EVERY, WIDER_STALE, WIDER_RETRY, WIDER_PER_ARTIST = 30, 6 * 3600, 600, 40
 # The request page's suggestions: this many, at most SUGGEST_PER_ARTIST by one artist, worked
 # out again when the song playing changes (or after SUGGEST_STALE seconds)
 SUGGEST_COUNT, SUGGEST_PER_ARTIST, SUGGEST_STALE = 12, 2, 300
-# The request page's Charts tab: VirtualDJ's chart lists (Ideas > Charts), one read per
-# CHARTS_EVERY seconds, each again after CHARTS_STALE, at most CHARTS_MAX songs per chart
+# The request page's Charts tab: Apple's chart feeds (0.9.0; VirtualDJ's own chart folders never
+# answered through the Remote). One fetch per CHARTS_EVERY seconds, each chart again after
+# CHARTS_STALE, at most CHARTS_MAX songs per chart
 CHARTS_EVERY, CHARTS_STALE, CHARTS_MAX = 30, 2 * 3600, 40
+# The catalogue playlist is read again this often; sooner when it came back empty (a genre's
+# playlist that doesn't exist yet), but not every tick
+CATALOGUE_EVERY, CATALOGUE_RETRY = 300, 60
 
 # After a start, autopilot waits this long for the artist searches before it repeats a song,
 # as long as 2 or more songs are still queued (0.6.1 repeated one at once, 2026-11-29)
@@ -76,9 +83,33 @@ PROBE_FLAGS = (0, 2, 3)
 MAX_FAILURES = 3
 
 
+def parse_genres(opts):
+    """The genres option -> [{name, catalogue, chart}], skipping incomplete or repeated entries."""
+    out, seen = [], set()
+    for g in opts.get("genres") or []:
+        g = g if isinstance(g, dict) else {}
+        name, cat = str(g.get("name") or "").strip(), str(g.get("catalogue") or "").strip()
+        chart = str(g.get("chart") or "").strip().lower() or None
+        if not name or not cat or name.casefold() in seen:
+            log.warning("genres: skipping %r (it needs a name of its own and a catalogue)", g.get("name"))
+            continue
+        if chart and chart not in sources.APPLE_GENRES:
+            log.warning("genres: %s's chart %r isn't one of %s", name, chart, ", ".join(sources.APPLE_GENRES))
+            chart = None
+        seen.add(name.casefold())
+        out.append({"name": name, "catalogue": cat, "chart": chart})
+    return out
+
+
 class Jukebox:
     def __init__(self, opts, advertiser, vdj=None):
         self.opts = opts
+        self.genres = parse_genres(opts)
+        wanted = str(opts.get("genre") or "").strip().casefold()
+        start = next((g for g in self.genres if g["name"].casefold() == wanted), self.genres[0] if self.genres else None)
+        self.genre = start["name"] if start else None
+        if start:
+            opts["catalogue"] = start["catalogue"]
         self.vdj = vdj or VdjRemote(opts["remote_name"], opts["remote_port"], advertiser)
         self.lock = threading.Lock()
         self.status = {"connected": False, "decks": {}, "automix": [], "automix_count": 0,
@@ -93,7 +124,8 @@ class Jukebox:
                        "genius": None,  # For you's last LiveFeedback/GeniusDJ read, summed up (genius())
                        "last_error": None, "updated": None, "mqtt_acl": None,
                        # the guest pages, linked from this page (Tony, 2026-11-30)
-                       "request_port": opts["request_port"], "request_url": opts["request_url"]}
+                       "request_port": opts["request_port"], "request_url": opts["request_url"],
+                       "genre": self.genre, "genres": [g["name"] for g in self.genres]}
         self.catalogue, self.catalogue_at = [], 0
         self.played = {}  # path -> time last seen on a deck
         self.decks = {}   # the latest deck readings
@@ -103,12 +135,15 @@ class Jukebox:
         self.probed = False                # the read-only folder probe runs once per run
         self.started = time.time()
         self.charts, self.charts_at = {}, 0  # chart name -> (time read, [songs]); last read time
+        self.fetch_chart = sources.fetch_chart  # Apple's chart feeds (a stand-in in the tests)
         self.genius_for, self.genius_last, self.genius_due = None, None, None
         self.genius_misses, self.genius_same, self.genius_since = 0, 0, None  # see genius()
         self.genius_songs = []  # LiveFeedback's or GeniusDJ's playable suggestions for the song playing
         self.genius_artists = {}  # artist key -> name, from those suggestions: searched for the wider pool too
         self.history = collections.deque(maxlen=60)  # songs that played, in order (they leave the list)
         self.last_playing = None  # the song playing at the last GeniusDJ read, and what it held
+        self.logo = logostore.Logo(opts.get("data_dir") or "/data")  # for the guest pages; uploaded on this page
+        self.status["logo"] = bool(self.logo.get())
         self.mqtt = None      # MqttBridge, when there is an MQTT login
         self.wake = threading.Event()  # a guest picked: tick now, not in 3 s
         self.clear_asked = False        # HA's "Clear skipped songs" button was pressed
@@ -129,6 +164,33 @@ class Jukebox:
         if not on:
             self.set_ran_out(None)
         self.changed()
+
+    def current_genre(self):
+        return next((g for g in self.genres if g["name"] == self.genre), None)
+
+    def set_genre(self, name):
+        """From HA's Genre select or the status page (Tony, 2026-11-30: "80s or tech-house"). Lasts
+        until the app restarts; the genre option sets the start value. Songs already queued stay:
+        what autopilot adds next, the artist searches, For you and Charts follow the new genre.
+        Guests can still search for any song. False if `name` isn't one of the genres."""
+        g = next((g for g in self.genres if g["name"].casefold() == str(name or "").strip().casefold()), None)
+        if g is None:
+            log.info("genre %r isn't one of the genres option's names", name)
+            return False
+        with self.lock:
+            if g["name"] == self.genre:
+                return True
+            self.genre = self.status["genre"] = g["name"]
+            self.opts["catalogue"] = g["catalogue"]
+            self.catalogue_at = 0               # the loop reads the new playlist on its next tick
+            self.charts_at = 0                  # and the genre's chart soon after
+            self.guest_artists, self.genius_artists = {}, {}  # the last genre's guests' artists
+            self.genius_songs = []              # and LiveFeedback's songs for it
+            self.suggest_for = None
+        log.info("genre: %s (catalogue %s, chart %s)", g["name"], g["catalogue"], g["chart"] or "none")
+        self.changed()
+        self.wake.set()
+        return True
 
     def hidden(self, song):
         """Live versions never; DJ-pool quick mixes only with the quick_mixes option on."""
@@ -239,9 +301,16 @@ class Jukebox:
         for d in decks.values():
             if d["loaded"] and d["path"]:
                 self.played[d["path"]] = now
-        if now - self.catalogue_at > 300 or not self.catalogue:
-            self.catalogue, self.catalogue_at = self.vdj.folder(self.opts["catalogue"]), now
-            self.book.set_catalogue(self.catalogue)
+        if now - self.catalogue_at > (CATALOGUE_EVERY if self.catalogue else CATALOGUE_RETRY):
+            path = self.opts["catalogue"]
+            songs = self.vdj.folder(path)
+            if self.opts["catalogue"] != path:  # the genre changed while VirtualDJ answered: read again
+                self.catalogue_at = 0
+            else:
+                self.catalogue, self.catalogue_at = songs, now
+                if not songs:
+                    log.warning("the catalogue playlist %s is empty or missing; trying again in a minute", path)
+                self.book.set_catalogue(songs)
         self.decks = decks
         automix = self.clear_skipped(self.vdj.automix())
         automix_on = self.vdj.values.get(ids.get("automix_on"))
@@ -499,33 +568,47 @@ class Jukebox:
         # a path with no scheme is a file on the MacBook (VirtualDJ's local paths start with /)
         return bool(path) and (path.startswith("netsearch://ap") or "://" not in path)
 
+    def chart_list(self):
+        """The Charts tab's charts: Apple Music's Top 50, then the genre's own chart if it has one."""
+        g = self.current_genre()
+        return [None] + ([g["chart"]] if g and g["chart"] else [])
+
     def refresh_charts(self, now):
-        lists = ((self.status.get("folders") or {}).get("charts") or {}).get("lists") or []
-        if not lists or now - self.charts_at < CHARTS_EVERY:
+        """One chart fetch from Apple when one is due (Tony, 2026-11-30: "top charts in the web
+        interface"). Not VirtualDJ I/O: Apple's public feeds, with an 8 s timeout."""
+        if now - self.charts_at < CHARTS_EVERY:
             return
-        due = [(n, p) for n, p in lists if now - self.charts.get(n, (-CHARTS_STALE, []))[0] >= CHARTS_STALE]
+        wanted = [(c, sources.chart_name(c)) for c in self.chart_list()]
+        if set(self.charts) - {n for _, n in wanted}:  # a genre change dropped a chart
+            self.charts = {n: v for n, v in self.charts.items() if n in {m for _, m in wanted}}
+            self.publish_charts(wanted)
+        due = [(c, n) for c, n in wanted if now - self.charts.get(n, (-CHARTS_STALE, []))[0] >= CHARTS_STALE]
         if not due:
             return
-        name, path = due[0]
+        chart, name = due[0]
         self.charts_at = now
         try:
-            found = self.vdj.folder(path, timeout=6, settle=1.0)
-        except Exception as e:
-            log.info("chart %s didn't answer (%s); trying again later", name, e)
+            found = self.fetch_chart(self.opts["search_country"], chart)
+        except Exception as e:  # network, a short read, or a feed in a shape we don't know
+            log.info("chart %s: Apple didn't answer (%s); trying again later", name, e)
             self.charts[name] = (now - CHARTS_STALE + WIDER_RETRY, self.charts.get(name, (0, []))[1])
             return
-        keep = [s for s in found if self.playable(s) and not self.hidden(s)][:CHARTS_MAX]
-        left = collections.Counter(self.kind(s.get("path")) if not self.playable(s) else "hidden"
-                                   for s in found if s not in keep)
+        keep = [s for s in found if not self.hidden(s)][:CHARTS_MAX]
         self.charts[name] = (now, keep)
-        log.info("chart %s: %d songs, %d offered; left out: %s", name, len(found), len(keep),
-                 ", ".join(f"{k} {v}" for k, v in left.most_common()) or "none")
-        self.book.set_charts({n: ss for n, (_, ss) in self.charts.items()})
+        log.info("chart %s: %d songs from Apple, %d offered", name, len(found), len(keep))
+        self.publish_charts(wanted)
+
+    def publish_charts(self, wanted):
+        self.book.set_charts({n: self.charts[n][1] for _, n in wanted if n in self.charts})
 
     def pool(self):
-        """The catalogue, then the wider songs: what autopilot may choose from."""
+        """The catalogue, then the wider songs: what autopilot may choose from. With genres, only
+        the wider songs by today's artists (the genre's catalogue's and its guests'): searches for a
+        genre switched away from stay cached, unused, until it comes back."""
+        keys = set(self.artists()) if self.genres else None
         seen, out = set(), []
-        for s in self.catalogue + [w for _, ws in self.wider.values() for w in ws] + self.genius_songs:
+        wider = [w for k, (_, ws) in self.wider.items() if keys is None or k in keys for w in ws]
+        for s in self.catalogue + wider + self.genius_songs:
             if s.get("path") and s["path"] not in seen:
                 seen.add(s["path"])
                 out.append(s)
@@ -657,9 +740,23 @@ PAGE = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="wi
 <title>Studio 841 Jukebox</title>
 <style>body{font:15px system-ui;margin:16px;background:#111;color:#eee}td{padding:2px 8px}
 .ok{color:#6c6}.bad{color:#e66}h2{font-size:16px;margin-top:20px}</style>
-<h1>Studio 841 Jukebox</h1><div id="s">loading…</div>
+<h1>Studio 841 Jukebox</h1><p id="g"></p>
+<p>Logo for the guest pages (a white-on-black version looks best): <input type="file" id="lf" accept="image/png,image/jpeg,image/webp"> <button type="button" id="lr" hidden>Remove</button> <span id="lm"></span></p>
+<div id="s">loading…</div>
 <script>
-async function load(){const s=await (await fetch('api/status')).json();const e=x=>String(x??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function genre(s){const g=document.getElementById('g'),names=s.genres||[];if(!names.length){g.textContent='';return;}
+let sel=g.querySelector('select');const k=names.join('|');
+if(!sel||g.dataset.k!==k){g.textContent='Genre: ';sel=document.createElement('select');
+for(const n of names){const o=document.createElement('option');o.value=n;o.textContent=n;sel.appendChild(o);}
+sel.onchange=async()=>{sel.disabled=true;try{await fetch('api/genre',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({genre:sel.value})});}finally{sel.disabled=false;load();}};
+g.appendChild(sel);g.dataset.k=k;}
+if(document.activeElement!==sel)sel.value=s.genre||names[0];}
+async function sendLogo(body,type){const m=document.getElementById('lm');m.textContent='saving…';
+try{const r=await fetch('api/logo',{method:'POST',headers:{'Content-Type':type},body:body});const j=await r.json().catch(()=>({}));m.textContent=r.ok?'saved':'not saved: '+(j.error||r.status);}
+catch(err){m.textContent='not saved';}load();}
+document.getElementById('lf').onchange=e=>{const f=e.target.files[0];if(f)sendLogo(f,f.type);};
+document.getElementById('lr').onclick=()=>sendLogo('','image/png');
+async function load(){const s=await (await fetch('api/status')).json();genre(s);document.getElementById('lr').hidden=!s.logo;const e=x=>String(x??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let h=`<p class="${s.connected?'ok':'bad'}">${s.connected?'VirtualDJ connected':'VirtualDJ not connected'} · updated ${e(s.updated)} · autopilot ${s.autopilot?'on':'off'} · requests ${s.requests?'open':'closed'} · catalogue ${s.catalogue} songs · autopilot can choose from ${s.pool}</p>`;
 let g=s.request_url||`http://${location.hostname}:${s.request_port}/`;if(!g.endsWith('/'))g+='/';const a=(p,t)=>`<a href="${e(g+p)}" target="_blank" rel="noopener">${t}</a>`;
 h+=`<p>Guest pages: ${a('','request page')} · ${a('welcome','welcome page')} · ${a('qr','printable card')}</p>`;
@@ -680,19 +777,74 @@ load();setInterval(load,3000);
 
 def make_handler(jukebox):
     class Handler(BaseHTTPRequestHandler):
+        def send(self, status, body, ctype="application/json"):
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def do_GET(self):
             if self.client_address[0] not in INGRESS_PEERS:
                 self.send_error(403)
                 return
             if self.path.rstrip("/").endswith("/api/status") or self.path == "/api/status":
-                body, ctype = json.dumps(jukebox.snapshot()).encode(), "application/json"
+                self.send(200, json.dumps(jukebox.snapshot()).encode())
+            elif self.path.rstrip("/").endswith("/api/logo"):
+                logo = jukebox.logo.get()
+                if logo:
+                    self.send(200, *logo)
+                else:
+                    self.send_error(404)
             else:
-                body, ctype = PAGE.encode(), "text/html; charset=utf-8"
-            self.send_response(200)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+                self.send(200, PAGE.encode(), "text/html; charset=utf-8")
+
+        def do_POST(self):
+            """The genre picker (0.9.0), the page's only write. Ingress only, like everything here,
+            and JSON only: a form on another site can't send JSON, so it can't post this."""
+            if self.client_address[0] not in INGRESS_PEERS:
+                return self.send_error(403)
+            if self.path.rstrip("/").endswith("/api/logo"):
+                return self.post_logo()
+            if not self.path.rstrip("/").endswith("/api/genre"):
+                return self.send_error(404)
+            if (self.headers.get("Content-Type") or "").split(";")[0].strip() != "application/json":
+                return self.send_error(415)
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                data = json.loads(self.rfile.read(length)) if 0 < length <= 1024 else None
+            except (ValueError, RecursionError):
+                data = None
+            ok = isinstance(data, dict) and jukebox.set_genre(data.get("genre"))
+            self.send(200 if ok else 400, json.dumps({"ok": bool(ok), "genre": jukebox.genre}).encode())
+
+        def post_logo(self):
+            """The logo for the guest pages: the image's own bytes, typed as an image (a form can't
+            send that cross-site without asking first). An empty body removes it."""
+            if (self.headers.get("Content-Type") or "").split(";")[0].strip() not in logostore.TYPES:
+                return self.send_error(415)
+            try:
+                length = int(self.headers["Content-Length"])  # required: 0 removes the logo
+            except (TypeError, ValueError):
+                return self.send_error(411)
+            if length < 0:
+                return self.send_error(400)
+            if length > logostore.MAX_BYTES:
+                return self.send(413, json.dumps({"ok": False, "error": "too big"}).encode())
+            try:
+                if length == 0:
+                    jukebox.logo.remove()
+                    err = None
+                else:
+                    err = jukebox.logo.save(self.rfile.read(length))
+            except OSError as e:
+                log.warning("logo: %s", e)
+                err = "couldn't be saved"
+            with jukebox.lock:
+                jukebox.status["logo"] = bool(jukebox.logo.get())
+            if not err:
+                log.info("logo %s (from the Jukebox panel)", "removed" if length == 0 else f"saved, {length} bytes")
+            self.send(400 if err else 200, json.dumps({"ok": not err, "error": err}).encode())
 
         def log_message(self, *a):
             pass
@@ -720,7 +872,7 @@ def start_request_page(jb, opts):
     qr = (opts["guest_wifi_ssid"], opts["portal_password"], opts["request_url"])
     try:
         srv = requestpage.RequestServer(("0.0.0.0", opts["request_port"]),
-                                        requestpage.make_handler(jb.book, networks, phones=phones, qr=qr))
+                                        requestpage.make_handler(jb.book, networks, phones=phones, qr=qr, logo=jb.logo))
     except OSError as e:  # port taken: the jukebox carries on without guest picks
         log.error("request page on :%d: %s - no request page", opts["request_port"], e)
         return None
@@ -762,7 +914,8 @@ def main(argv=sys.argv[1:]):
     start_request_page(jb, opts)
     if opts.get("mqtt_username"):
         from .mqtt import MqttBridge
-        jb.mqtt = MqttBridge(opts, __version__, jb.set_autopilot, jb.set_acl, jb.set_requests, jb.request_clear)
+        jb.mqtt = MqttBridge(opts, __version__, jb.set_autopilot, jb.set_acl, jb.set_requests, jb.request_clear,
+                             on_genre=jb.set_genre, genres=[g["name"] for g in jb.genres])
     else:
         log.info("no mqtt_username: no HA entities")
     try:
